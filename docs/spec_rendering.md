@@ -222,7 +222,7 @@ A source record's full rendering appears **at most once** in the text. Ownership
 2. **Header:** current admission, ICU stay, service and transfer rows (disjoint from decision tables).
 3. **Current state:** latest visible record of each core variable; records with `is_truncated` (ongoing intervals); records with `is_pending`.
 4. **Trends:** remaining observations of core variables in the trend lookback. They are summarised, never listed individually.
-5. **Recent evidence:** remaining current-admission records with `event_time` in the recent lookback.
+5. **Recent evidence:** remaining current-admission records known in the recent lookback (see section 5).
 6. **Notes:** `NOTES` domain records.
 7. **Past admissions:** `past` record frames, except notes.
 
@@ -279,9 +279,11 @@ D5 computes descriptive statistics only: no severity scores, deterioration judge
 
 ### 5. Recent evidence
 
-Records not owned earlier, with `event_time` in `recent_lookback` (default 24 h, ending at `at`), selected by:
+Records not owned earlier, known in `recent_lookback` (default 24 h, ending at `at`), selected by:
 
-1. Records with `event_time` in the window before pre-window records.
+Known time is `max(event_time, available_time)`: a culture collected T-30:00 and resulted T-01:00 is recent evidence.
+
+1. Records known in the window before pre-window records.
 2. Domain priority, fixed in config:
    1. Medication administrations
    2. Inputs
@@ -294,7 +296,7 @@ Records not owned earlier, with `event_time` in `recent_lookback` (default 24 h,
    9. Charted observations
    10. Encounters
    11. Outpatient measurements
-3. Newest `event_time` first.
+3. Newest known time first.
 4. `source_table`, `source_row`.
 
 Records are rendered grouped by domain, chronologically within a domain. Detail rows (`emar_detail`, `poe_detail`) are indented under their parent record and selected with it; a detail row without label or whitelisted value is not shown. Selection order and display order are distinct: selection decides *what* fits, display decides *how* it reads.
@@ -486,6 +488,7 @@ Budgets are accepted when measurement shows the policy is feasible on the sample
 23. **Availability.** By default every record, core value, trend point (first, min, max, latest) and note known in a later minute than its event shows `documented <time>`; same-minute delays do not; a positive `documented_delay_minutes` hides only shorter delays.
 24. **Domain omissions.** Coverage lists recent-evidence omissions per domain; they sum to the section's omissions.
 25. **Test privacy.** Real-data assertions compare booleans and counts; a failure never prints window text.
+26. **Late results.** A result collected before the recent lookback and known inside it is rendered in recent evidence and ranked by known time.
 
 ## Testing Plan
 
