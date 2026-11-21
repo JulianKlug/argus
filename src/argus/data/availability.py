@@ -29,9 +29,12 @@ _MICRO_RESULT_COLUMNS = (
     "dilution_text", "dilution_comparison", "dilution_value", "interpretation", "comments",
 )
 _MICRO_PENDING_KEY = ["micro_specimen_id", "test_itemid"]
+# Result times of a pending row: when (and so whether) it will result, e.g. culture positivity (audit I2).
+_LAB_RESULT_TIME_COLUMNS = ("storetime",)
+_MICRO_RESULT_TIME_COLUMNS = ("storetime", "storedate")
 _ADMISSION_OUTCOME_COLUMNS = ("dischtime", "deathtime", "discharge_location", "hospital_expire_flag")
 _ICUSTAY_END_COLUMNS = ("outtime", "los", "last_careunit")
-_INTERVAL_END_COLUMNS = ("endtime", "statusdescription")
+_INTERVAL_END_COLUMNS = ("endtime", "statusdescription", "continueinnextdept")
 _POE_HIDDEN_COLUMNS = ["order_status"]
 _YEAR_GROUP_SEPARATOR = "-"  # anchor_year_group, e.g. "2014 - 2016"
 
@@ -257,7 +260,7 @@ class Timeline:
         drawn = rows["charttime"]
         resulted = _latest(drawn, rows["storetime"])
         pending = _is_after(resulted, self._at)
-        _withhold(rows, pending, _LAB_RESULT_COLUMNS)
+        _withhold(rows, pending, _LAB_RESULT_COLUMNS + _LAB_RESULT_TIME_COLUMNS)
         available = resulted.where(~pending, drawn)
         return self._finish(table, rows, drawn, available, is_pending=pending)
 
@@ -267,7 +270,7 @@ class Timeline:
         stored = rows["storetime"].fillna(_eod(rows["storedate"]))
         resulted = _latest(collected, stored)
         pending = stored.isna() | _is_after(resulted, self._at)
-        _withhold(rows, pending, _MICRO_RESULT_COLUMNS)
+        _withhold(rows, pending, _MICRO_RESULT_COLUMNS + _MICRO_RESULT_TIME_COLUMNS)
         available = resulted.where(~pending, collected)
 
         visible = self._finish(table, rows, collected, available, is_pending=pending)
@@ -312,7 +315,10 @@ class Timeline:
         rows.loc[running, quantity] = _prorate(
             rows.loc[running, quantity], rows.loc[running, "starttime"], rows.loc[running, "endtime"], self._at
         )
-        _withhold(rows, running, _INTERVAL_END_COLUMNS)
+        _withhold(rows, running, [c for c in _INTERVAL_END_COLUMNS if c in rows])
+
+        # Rows are rewritten when the interval ends: a storetime after `at` dates that future edit.
+        _withhold(rows, _is_after(rows["storetime"], self._at), ["storetime"])
         return self._finish(table, rows, rows["starttime"], rows["starttime"], is_truncated=running)
 
     def _outpatient(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:

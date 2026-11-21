@@ -87,6 +87,32 @@ def test_boundary_rows_returned(engine, fixture_store):
     assert (rows[AVAILABLE_TIME] <= AT).all() and (rows[EVENT_TIME] <= AT).all()
 
 
+def _future_values(snapshot) -> set[tuple[str, str]]:
+    """(source_table, column) of every datetime value after `at`, any domain, current and past."""
+    at = pd.Timestamp(snapshot.at)
+    found = set()
+    for frame in (record.get(domain) for record in (snapshot.current, snapshot.past) for domain in Domain):
+        for column in frame.select_dtypes(include="datetime").columns:
+            late = frame[(frame[column] > at).fillna(False)]
+            found |= {(table, column) for table in late[SOURCE_TABLE]}
+    return found
+
+
+def test_no_datetime_value_after_at(engine):
+    """protects=criterion 10 on every column: no field of a visible row reveals the future (audit I2);
+    fails_when=a pending lab or culture keeps its storetime, telling when (and so whether) it will result."""
+    assert _future_values(engine.get_snapshot(SUBJECT, AT.to_pydatetime())) == set()
+
+
+def test_pending_rows_hide_result_time(engine):
+    """protects=same-day result dates: a pending row carries no storetime or storedate even when not after `at`;
+    fails_when=storedate equal to the day of `at` survives on a pending culture."""
+    rows = _all_rows(engine.get_snapshot(SUBJECT, AT.to_pydatetime()))
+    pending = rows[rows[IS_PENDING].astype(bool)]
+    assert not pending.empty
+    assert pending[["storetime", "storedate"]].isna().all().all()
+
+
 def test_pending_lab_resolves_after_storetime(engine):
     """protects=criterion 6 lab drawn before `at`, resulted after;
     fails_when=value visible while pending, or row/value missing once stored;

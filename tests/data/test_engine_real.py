@@ -117,6 +117,18 @@ def test_no_row_after_at(sample):
         assert late.empty, (snapshot.subject_id, snapshot.at, late[[SOURCE_TABLE, SOURCE_ROW]].head())
 
 
+def test_no_datetime_value_after_at(sample):
+    """protects=criterion 10 on every datetime column for real MIMIC timing (audit I2);
+    fails_when=any visible row keeps a future time in any field, e.g. a pending culture's storetime;
+    no_claim=future facts in non-datetime fields."""
+    for snapshot in sample.snapshots:
+        at = pd.Timestamp(snapshot.at)
+        for frame in (record.get(d) for record in (snapshot.current, snapshot.past) for d in Domain):
+            for column in frame.select_dtypes(include="datetime").columns:
+                late = frame[(frame[column] > at).fillna(False)]
+                assert late.empty, (snapshot.subject_id, snapshot.at, column, late[SOURCE_TABLE].unique())
+
+
 def test_current_past_split(sample):
     """protects=criterion 12 partition on current admittime;
     fails_when=a current row predates admission or a past row follows it;
