@@ -191,9 +191,16 @@ class Timeline:
         self._visible_cache[table] = result
         return result
 
-    def split(self, frame: pd.DataFrame, admittime: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
-        """(current, past): event_time >= admittime vs < admittime."""
-        is_current = frame[EVENT_TIME] >= admittime
+    def split(
+        self, frame: pd.DataFrame, admittime: pd.Timestamp, edregtime: pd.Timestamp | None,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """(current, past). Current episode starts at ED arrival (audit I3): current if event_time >= admittime,
+        linked to the current admission, or unlinked (null hadm_id) and at or after edregtime.
+        e.g. ED lactate drawn 06:30, hadm_id null, ED arrival 06:00, admittime 08:00 -> current."""
+        linked = (frame[HADM_ID] == self._current_hadm_id).fillna(False).astype(bool)
+        is_current = (frame[EVENT_TIME] >= admittime) | linked
+        if edregtime is not None and not pd.isna(edregtime):
+            is_current |= frame[HADM_ID].isna() & (frame[EVENT_TIME] >= edregtime)
         return frame[is_current].reset_index(drop=True), frame[~is_current].reset_index(drop=True)
 
     # ── shared mechanics ──────────────────────────────────────────────────

@@ -63,6 +63,10 @@ PENDING_LAB_DRAWN = AT - 30 * MINUTE
 PENDING_LAB_STORED = AT + 30 * MINUTE
 PENDING_LAB_VALUE = 4.2
 
+# Current admission: ED arrival 2 h before admittime (2180-01-08 08:00).
+ED_ARRIVAL = pd.Timestamp("2180-01-08 06:00")
+ED_LAB_ID, ED_OTHER_ADMISSION_LAB_ID, PRE_ED_LAB_ID = 5, 6, 7
+
 LATE_STORED_ORDER = 9
 
 # Planned times set when the order is entered, not future facts: e.g. an eMAR dose scheduled for 08:00
@@ -185,7 +189,7 @@ def _encounters(d: FixtureData) -> None:
           deathtime=pd.Timestamp("2180-01-20 10:00"), admission_type="EW EMER.", admit_provider_id="P1",
           admission_location="EMERGENCY ROOM", discharge_location="DIED", insurance="Medicare",
           language="ENGLISH", marital_status="WIDOWED", race="WHITE",
-          edregtime=pd.Timestamp("2180-01-08 06:00"), edouttime=pd.Timestamp("2180-01-08 09:00"),
+          edregtime=ED_ARRIVAL, edouttime=pd.Timestamp("2180-01-08 09:00"),
           hospital_expire_flag=1)
     # Sentinel admission/stay last one minute so later `at` values stay unambiguous.
     d.add("hosp/admissions", Kind.SENTINEL, subject_id=SUBJECT, hadm_id=SENTINEL_HADM,
@@ -246,6 +250,15 @@ def _labs(d: FixtureData) -> None:
     # Prior admission lab -> past.
     d.add("hosp/labevents", labevent_id=4, specimen_id=4, charttime=pd.Timestamp("2179-06-03 06:00"),
           storetime=pd.Timestamp("2179-06-03 07:00"), **(lab | dict(hadm_id=PRIOR_HADM)))
+    # ED work-up between edregtime and admittime (audit I3): unlinked -> current, other admission -> past;
+    # unlinked before ED arrival -> past.
+    for labevent_id, hadm_id, charttime in (
+        (ED_LAB_ID, None, ED_ARRIVAL + HOUR),
+        (ED_OTHER_ADMISSION_LAB_ID, PRIOR_HADM, ED_ARRIVAL + HOUR),
+        (PRE_ED_LAB_ID, None, ED_ARRIVAL - HOUR),
+    ):
+        d.add("hosp/labevents", labevent_id=labevent_id, specimen_id=labevent_id, charttime=charttime,
+              storetime=charttime + HOUR, **(lab | dict(hadm_id=hadm_id)))
 
     micro = dict(subject_id=SUBJECT, hadm_id=CURRENT_HADM, spec_itemid=70012, spec_type_desc="BLOOD CULTURE",
                  test_itemid=90201, test_name="Blood Culture, Routine", org_itemid=80002, org_name="E. COLI",

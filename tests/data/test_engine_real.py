@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 
 from argus.data import AmbiguousEncounterError, Domain, NotInIcuStayError, PatientSnapshot, SnapshotEngine
-from argus.data.domains import AVAILABLE_TIME, EVENT_TIME, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, SOURCE_TABLE
+from argus.data.domains import AVAILABLE_TIME, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, SOURCE_TABLE
 from conftest import SCHEDULED_TIMES
 
 STORE_ENV = "ARGUS_STORE_DIR"
@@ -135,13 +135,18 @@ def test_no_datetime_value_after_at(sample):
 
 
 def test_current_past_split(sample):
-    """protects=criterion 12 partition on current admittime;
-    fails_when=a current row predates admission or a past row follows it;
+    """protects=criterion 12 partition on the current episode (ED arrival for unlinked rows, audit I3);
+    fails_when=a current row predates the episode or a past row follows admission;
     no_claim=hadm_id consistency of rows."""
     for snapshot in sample.snapshots:
         admittime = pd.Timestamp(snapshot.current_encounter.admittime)
+        edregtime = pd.Timestamp(snapshot.current_encounter.edregtime or admittime)
+        hadm_id = snapshot.current_encounter.hadm_id
         for domain in Domain:
-            assert (snapshot.current.get(domain)[EVENT_TIME] >= admittime).all(), (snapshot.subject_id, domain)
+            current = snapshot.current.get(domain)
+            early = current[current[EVENT_TIME] < admittime]
+            episode = (early[HADM_ID] == hadm_id) | (early[HADM_ID].isna() & (early[EVENT_TIME] >= edregtime))
+            assert episode.all(), (snapshot.subject_id, domain)
             assert (snapshot.past.get(domain)[EVENT_TIME] < admittime).all(), (snapshot.subject_id, domain)
 
 

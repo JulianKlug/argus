@@ -6,7 +6,7 @@ import pytest
 import build_store
 from argus.data.availability import Timeline, _eod, _prorate
 from argus.data.domains import (
-    AVAILABLE_TIME, EVENT_TIME, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, Table,
+    AVAILABLE_TIME, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, Table,
 )
 from argus.data.errors import AmbiguousEncounterError, NotInIcuStayError
 from argus.data.store import DROPPED_COLUMNS
@@ -483,9 +483,9 @@ def test_patient_drops_dod_and_computes_age_and_care_years():
 def test_split_by_current_admittime():
     """protects=current/past partition at current admittime;
     fails_when=row at exactly admittime counted as past;
-    no_claim=rows with null hadm_id (split ignores hadm_id by design)."""
-    frame = pd.DataFrame({EVENT_TIME: [ADMITTIME - MINUTE, ADMITTIME, ADMITTIME + MINUTE]})
-    current, past = _timeline().split(frame, ADMITTIME)
+    no_claim=ED arrival rule (fixture test_ed_workup_is_current)."""
+    frame = pd.DataFrame({EVENT_TIME: [ADMITTIME - MINUTE, ADMITTIME, ADMITTIME + MINUTE], HADM_ID: pd.NA})
+    current, past = _timeline().split(frame, ADMITTIME, None)
     assert current[EVENT_TIME].tolist() == [ADMITTIME, ADMITTIME + MINUTE]
     assert past[EVENT_TIME].tolist() == [ADMITTIME - MINUTE]
 

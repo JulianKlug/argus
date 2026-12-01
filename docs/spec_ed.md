@@ -343,7 +343,7 @@ Amend the assignment rule for ED records:
 | Unlinked ED encounter completed before the current admission | Past |
 | Inconsistent or unresolved encounter | Excluded from agent-facing records |
 
-For non-ED records, retain the existing D1 temporal split.
+For non-ED records, D1 splits on the current episode (audit I3): current if `event_time >= admittime`, `hadm_id` is the current admission, or `hadm_id` is null and `event_time >= edregtime`. Hospital labs, cultures, orders and radiology charted in the ED before `admittime` are then current; 97% of ED admissions with an ICU stay have such labs, mostly without `hadm_id`.
 
 The assigned period does not change `event_time` or `available_time`.
 

@@ -63,7 +63,7 @@ Each layer calls only the one below. Agents never see table names, DuckDB or pat
 | # | Decision |
 |---|---|
 | D1 | Row availability = `max(clinical_time, storetime)`; `storetime` null → `clinical_time` |
-| D2/D6 | Input `subject_id`. **Current** = admission (`hadm_id`) with `admittime <= at < dischtime`. Split by time: `event_time >= current.admittime` → `current`, else `past` (handles null `hadm_id`) |
+| D2/D6 | Input `subject_id`. **Current** = admission (`hadm_id`) with `admittime <= at < dischtime`. Split by episode: `current` if `event_time >= current.admittime`, `hadm_id` is current, or `hadm_id` null and `event_time >= current.edregtime` (ED work-up); else `past` |
 | D3 | Prior-admission discharge notes included when available; current-admission discharge notes hard-banned |
 | D5 | Interval rows visible from `starttime`; if `endtime > at`: `endtime` null, amount/value prorated linearly, status null, `is_truncated = True` |
 | D7 | `at` must fall inside an ICU stay (`intime <= at < outtime`), else `NotInIcuStayError` |
@@ -113,8 +113,8 @@ class PatientSnapshot:
     at: datetime
     demographics: Demographics
     current_encounter: CurrentEncounter
-    current: ClinicalRecord        # event_time >= current_encounter.admittime
-    past: ClinicalRecord           # event_time <  current_encounter.admittime
+    current: ClinicalRecord        # current episode (see D2/D6 split rule)
+    past: ClinicalRecord           # event_time <  current_encounter.admittime, not current
 
 class Domain(Enum):
     ENCOUNTERS, CHARTED_OBSERVATIONS, LABS, MICROBIOLOGY, ORDERS,
@@ -212,7 +212,7 @@ Store location from `ARGUS_STORE_DIR` env var; tests needing real data are marke
 9. Fixture: discharge note of current admission with planted `storetime < at` is still not returned.
 10. Real data: 200 seeded-random `(subject_id, at)` inside ICU stays → every returned row has `available_time <= at` and `event_time <= at`, and no datetime column of any returned row is after `at`, except planned times set at entry (`pharmacy.starttime`, `emar.scheduletime`).
 11. Real data monotonicity: 50 subjects × 5 increasing `at` → `(source_table, source_row)` set at `at_i` ⊆ set at `at_{i+1}`; non-pending, non-truncated rows have identical values.
-12. Real data: every `current` row `event_time >= current_encounter.admittime`; every `past` row `<`.
+12. Real data: every `current` row before `current_encounter.admittime` is linked to the current admission or unlinked and at or after `edregtime`; every `past` row `event_time < admittime`.
 13. Real data: p95 `get_snapshot` latency ≤ 3 s over the 200-sample run (warm cache), reported with the command used. A regression tripwire, not a requirement: the study (50 patients, ~750 six-hour windows) spends ~30 min in the engine versus hours in LLM agents.
 14. `argus.data.__all__` lists only the public names in this spec; all other modules/functions are `_`-prefixed or unexported.
 15. Each test states its card: `protects=…; fails_when=…; no_claim=…`.

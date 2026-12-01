@@ -14,8 +14,9 @@ from argus.data.domains import (
     TABLE_DOMAIN,
 )
 from conftest import (
-    AT, CURRENT_HADM, HOUR, INFUSION_AMOUNT, INFUSION_AT, LATE_STORED_ORDER, MINUTE, PENDING_LAB_STORED,
-    PENDING_LAB_VALUE, SCHEDULED_TIMES, SUBJECT, SUBJECT_AMBIGUOUS, SUBJECT_NO_ICU, UNKNOWN_SUBJECT, Kind,
+    AT, CURRENT_HADM, ED_LAB_ID, ED_OTHER_ADMISSION_LAB_ID, HOUR, INFUSION_AMOUNT, INFUSION_AT, LATE_STORED_ORDER,
+    MINUTE, PENDING_LAB_STORED, PENDING_LAB_VALUE, PRE_ED_LAB_ID, SCHEDULED_TIMES, SUBJECT, SUBJECT_AMBIGUOUS,
+    SUBJECT_NO_ICU, UNKNOWN_SUBJECT, Kind,
 )
 
 CODED_TABLES = ("diagnoses_icd", "drgcodes", "procedures_icd", "hcpcsevents", "discharge")
@@ -188,9 +189,23 @@ def test_snapshot_header_and_split(engine):
     assert snapshot.demographics.marital_status == "WIDOWED"  # current, not prior admission
     assert snapshot.current_encounter.hadm_id == CURRENT_HADM and snapshot.current_encounter.stay_id == 1000
     admittime = pd.Timestamp(snapshot.current_encounter.admittime)
+    edregtime = pd.Timestamp(snapshot.current_encounter.edregtime)
     for domain in Domain:
-        assert (snapshot.current.get(domain)[EVENT_TIME] >= admittime).all()
+        current = snapshot.current.get(domain)
+        early = current[current[EVENT_TIME] < admittime]
+        assert ((early[HADM_ID] == CURRENT_HADM) | (early[HADM_ID].isna() & (early[EVENT_TIME] >= edregtime))).all()
         assert (snapshot.past.get(domain)[EVENT_TIME] < admittime).all()
+
+
+def test_ed_workup_is_current(engine):
+    """protects=current episode starts at ED arrival for records without an admission link (audit I3);
+    fails_when=a lab drawn in the ED before admittime lands in `past`, where no section renders it;
+    no_claim=ED tables (D10)."""
+    snapshot = engine.get_snapshot(SUBJECT, AT.to_pydatetime())
+    current, past = snapshot.current.get(Domain.LABS), snapshot.past.get(Domain.LABS)
+
+    assert ED_LAB_ID in current["labevent_id"].tolist()
+    assert {ED_OTHER_ADMISSION_LAB_ID, PRE_ED_LAB_ID} <= set(past["labevent_id"])
 
 
 def test_empty_domain_keeps_schema(engine):
