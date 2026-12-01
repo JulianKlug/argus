@@ -38,6 +38,8 @@ def test_agent_settings_and_requirements_parsed(write_config):
     (backend_toml(digest="22130167c4c2"), agent_toml()),                 # truncated digest
     (backend_toml(capabilites=["TOOLS"]), agent_toml()),                 # typo in a restriction
     (backend_toml(currency=None), agent_toml()),                         # cost without unit
+    (backend_toml(prefill_tok_s=1000.0), agent_toml()),                  # estimate needs both rates
+    (backend_toml(prefill_tok_s=0, decode_tok_s=50.0), agent_toml()),    # non-positive rate
     (backend_toml(), agent_toml(backend="missing")),
     (backend_toml(), agent_toml(max_tokens=0)),
     (backend_toml(), agent_toml(requires=["TELEPATHY"])),

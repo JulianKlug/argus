@@ -11,7 +11,7 @@ adjudicate every flag.
 | Outcome | Measure |
 |---|---|
 | Primary | PPV of flags (per alert and per unique event), interrater κ, error category distribution, clinical severity |
-| Secondary | False-positive patterns, per-agent contribution (ablation), collaboration contribution, backend sensitivity, latency and cost per window (L12) |
+| Secondary | False-positive patterns, per-agent contribution (ablation), collaboration contribution, backend sensitivity, latency and cost per window (L12; cost estimated from token counts for every backend, measured where timings exist) |
 
 ## Dependencies
 

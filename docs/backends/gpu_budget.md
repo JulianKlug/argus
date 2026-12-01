@@ -56,6 +56,8 @@ Cells: GPU seconds per window · GPU hours per 1,000 windows.
 Native-API backends record measured `gpu_s` per call (`prompt_eval_duration + eval_duration`). `/v1`
 backends (mistral24) record null. Per-window comparison across arms uses the estimate above for every
 backend, so arms are compared on one method; measured `gpu_s` validates the estimate where available.
+Each call records it as `usage.gpu_s_estimate = prompt / prefill_tok_s + completion / decode_tok_s` (and
+`cost_estimate`), with the slowest rates above set per backend in `config/llm.toml`.
 
 ## GPU hours per study arm
 

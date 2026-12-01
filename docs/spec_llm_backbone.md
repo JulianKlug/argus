@@ -94,6 +94,7 @@ class CallContext:  run_id: str; step_id: str; parent_record_id: str | None
 class Usage:        prompt_tokens: int; completion_tokens: int; reasoning_tokens: int | None
                     latency_s: float; queue_s: float | None; load_s: float | None
                     gpu_s: float | None; cost: float | None; currency: str | None
+                    gpu_s_estimate: float | None; cost_estimate: float | None   # token rates, every backend
 @dataclass(frozen=True)
 class Capabilities: context_tokens: int; supported: frozenset[Capability]
 @dataclass(frozen=True)
@@ -140,6 +141,8 @@ digest = "22130167c4c2…"      # full digest; mismatch → BackendMismatchError
 policy = "LOCAL"
 context_tokens = 32768        # measured, see GPU budget
 gpu_cost_per_s = 1.0
+prefill_tok_s = 1003.0        # optional pair: GPU-seconds estimate from token counts
+decode_tok_s = 48.0
 
 [backends.mistral24]
 adapter = "openai_compat"

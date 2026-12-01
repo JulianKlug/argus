@@ -42,8 +42,8 @@ evaluation then differs from the pre-count and raises `ContextOverflowError` (co
 ## Usage
 
 `/v1` reports no timings: `gpu_s`, `load_s` and `cost` are null (unavailable, not zero).
-Token counts are recorded. Cross-backend cost comparisons (A1, A7) use estimates from token counts and
-measured rates (`gpu_budget.md`), labelled as estimates.
+Token counts are recorded. Every record carries `gpu_s_estimate` and `cost_estimate` from token counts
+and the rates in `config/llm.toml` (`gpu_budget.md`); cross-backend cost comparisons (A1, A7) use them.
 
 ## Tokenizer (criterion 6)
 
