@@ -581,3 +581,24 @@ def test_prescription_planned_start_rendered():
         row("prescriptions", 1, AT - 2 * H, "Ceftriaxone", drug="Ceftriaxone", starttime=AT + 2 * H),
     ]})
     assert re.search(r"T-02:00 Ceftriaxone[^\n]*starts T\+02:00", _section(render(window).text, "RECENT EVIDENCE"))
+
+
+def _standing_orders():
+    """Day-1 antibiotic still active at T, a stopped one, a diluent; all ordered before the 24 h lookback."""
+    rx = lambda n, drug, **extra: row("prescriptions", n, AT - 3 * D, drug, drug=drug, dose_val_rx="1",
+                                      dose_unit_rx="g", route="IV", starttime=AT - 3 * D, **extra)
+    return make_window({Domain.MEDICATION_ORDERS: [
+        rx(1, "Ceftriaxone", is_truncated=True),
+        rx(2, "Vancomycin", stoptime=AT - 2 * D),
+        rx(3, "Sodium Chloride 0.9%", drug_type="BASE", is_truncated=True),
+    ]})
+
+
+def test_active_orders_in_current_state():
+    """protects=a standing prescription ordered before the lookback is shown while active (audit I5);
+    fails_when=a day-1 antibiotic still running at T is rendered nowhere, or a stopped order or diluent is listed
+    as active."""
+    current = _section(render(_standing_orders()).text, "CURRENT STATE")
+    assert re.search(r"since T-3d 00:00 Ceftriaxone: 1 g, IV[^\n]*ONGOING AT WINDOW END", current)
+    assert "Vancomycin" not in current
+    assert "Sodium Chloride" not in current

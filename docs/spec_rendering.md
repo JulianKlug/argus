@@ -144,7 +144,7 @@ Fixed section order:
 |---|---|---|---|
 | 1 | Header | Window bounds, demographics, encounter anchors | Mandatory |
 | 2 | Decisions | All D2 decisions in the window | Mandatory |
-| 3 | Current state | Latest value of each core variable, ongoing intervals, pending tests | Optional, quota |
+| 3 | Current state | Latest value of each core variable, ongoing intervals, active orders, pending tests | Optional, quota |
 | 4 | Trends | Statistics of core variable series | Optional, quota |
 | 5 | Recent evidence | Remaining current-admission records in the lookback | Optional, remainder |
 | 6 | Notes | Radiology reports, past discharge summaries | Optional, quota |
@@ -220,7 +220,7 @@ A source record's full rendering appears **at most once** in the text. Ownership
 
 1. **Decisions:** rows that are a decision's source row, except `TEST_ORDER` decisions from result tables (`labevents`, `microbiologyevents`). D2 drops result columns from those decisions; the order and the result are distinct facts, so the source row stays available to the sections below and its result is rendered.
 2. **Header:** current admission, ICU stay, service and transfer rows (disjoint from decision tables).
-3. **Current state:** latest visible record of each core variable; records with `is_truncated` (ongoing intervals); records with `is_pending`.
+3. **Current state:** latest visible record of each core variable; records with `is_truncated` (ongoing intervals); active prescriptions; records with `is_pending`.
 4. **Trends:** remaining observations of core variables in the trend lookback. They are summarised, never listed individually.
 5. **Recent evidence:** remaining current-admission records known in the recent lookback (see section 5).
 6. **Notes:** `NOTES` domain records.
@@ -256,6 +256,8 @@ For each core variable, in list order: latest visible value with the record's wh
 Then, in fixed domain order (inputs, medication administrations, procedures):
 
 - Records with `is_truncated`: visible state with `ONGOING AT WINDOW END`. D1 has already clipped the interval; D5 never reconstructs end times, status or totals.
+
+Then active orders (audit I5): `prescriptions` with `is_truncated` (D1 withheld a `stoptime` after `at`), whatever their age, `drug_type` BASE (diluents) excluded, e.g. `[E..] since T-3d 00:00 Ceftriaxone: 1 g, IV, starts T-3d 00:00, ONGOING AT WINDOW END`. A null `stoptime` is an unknown end and is not listed; `pharmacy` rows duplicate prescriptions and are not listed.
 
 Then, in fixed domain order (labs, microbiology):
 
@@ -579,6 +581,7 @@ Additionally:
 - **Backend sensitivity.** Identical content does not guarantee identical interpretation.
 - **Oversized windows.** Windows whose decisions exceed the total fail explicitly.
 - **Note selection.** Notes fill greedily in priority order and stop at the first note whose shortest variant does not fit: a long past discharge summary can crowd out current radiology. Priority and summary fidelity are D9 and A7 questions.
+- **History beyond the lookback.** Outside core variables, ongoing intervals, active orders and pending tests, current-admission records older than `recent_lookback` (earlier culture results, procedures, stopped medications) are not rendered. Their recall depends on A2 summary memory (audit I5).
 - **Prescriptions edited after ordering.** Prescriptions are visible at `poe.ordertime` (audit I4); MIMIC-IV has no prescription storetime, so fields changed between ordering and start would show early.
 - **Ownership under budget.** A record omitted by its owning section is not offered to another section.
 - **Window-local trend IDs.** `T1`, `T2`, ... are unique within one window only; D8 messages must carry the window scope.

@@ -113,6 +113,10 @@ ONGOING_FIELDS: dict[str, tuple[Field, ...]] = {
     "emar": (_f("event_txt"),),
     "emar_detail": (_f("dose_given", "dose_given_unit"), _f("infusion_rate", "infusion_rate_unit"), _f("route")),
     "procedureevents": (_VALUE, _f("location")),
+    "prescriptions": (
+        _f("dose_val_rx", "dose_unit_rx"), _f("route"), _f("doses_per_24_hrs", prefix="doses/24h "),
+        _f("starttime", prefix="starts "),
+    ),
 }
 
 NOTE_TITLES = {"radiology": "Radiology report", "discharge": "Discharge summary"}

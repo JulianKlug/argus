@@ -60,8 +60,13 @@ _OVERFLOW_ORDER = (
 )
 _QUOTA_SECTIONS = (Section.CURRENT_STATE, Section.TRENDS, Section.NOTES, Section.PAST_ADMISSIONS)
 
-# Current-state domain orders (spec): ongoing intervals, then pending tests.
+# Current-state domain orders (spec): ongoing intervals, active orders, then pending tests.
 _ONGOING_DOMAINS = (Domain.INPUTS, Domain.MEDICATION_ADMINISTRATIONS, Domain.PROCEDURES)
+
+# Active orders (audit I5): prescriptions whose stoptime is after `at` (D1 withholds it, flags is_truncated), at any
+# age. Diluents (BASE) are noise; pharmacy rows duplicate prescriptions; a null stoptime is an unknown end, not active.
+_PRESCRIPTIONS = "prescriptions"
+_BASE_DRUG_TYPE = "BASE"
 _PENDING_DOMAINS = (Domain.LABS, Domain.MICROBIOLOGY)
 _CORE_DOMAINS = {"chartevents": Domain.CHARTED_OBSERVATIONS, "labevents": Domain.LABS}
 
@@ -359,18 +364,28 @@ class _Render:
     # ── 3. current state ──────────────────────────────────────────────────
 
     def _current_state(self) -> list[Item]:
-        """Core variables (latest value or NOT RECORDED), ongoing intervals, pending tests."""
+        """Core variables (latest value or NOT RECORDED), ongoing intervals, active orders, pending tests."""
         items = [self._core_item(variable) for variable in self._config.core_variables]
 
-        for domains, flag, render, status in (
-            (_ONGOING_DOMAINS, IS_TRUNCATED, format.ongoing, format.ONGOING),
-            (_PENDING_DOMAINS, IS_PENDING, format.pending, format.PENDING),
-        ):
-            for domain in domains:
-                frame = self._frames.current[domain]
-                for row in _records(frame[frame[flag].astype(bool)]):
-                    items.append(self._owned_item(row, Section.CURRENT_STATE, render, status))
+        ongoing = [row for domain in _ONGOING_DOMAINS for row in self._flagged(domain, IS_TRUNCATED)]
+        ongoing += self._active_orders()
+        items += [self._owned_item(row, Section.CURRENT_STATE, format.ongoing, format.ONGOING) for row in ongoing]
+
+        pending = [row for domain in _PENDING_DOMAINS for row in self._flagged(domain, IS_PENDING)]
+        items += [self._owned_item(row, Section.CURRENT_STATE, format.pending, format.PENDING) for row in pending]
         return items
+
+    def _flagged(self, domain: Domain, flag: str) -> list[dict]:
+        frame = self._frames.current[domain]
+        return _records(frame[frame[flag].astype(bool)])
+
+    def _active_orders(self) -> list[dict]:
+        """Prescriptions running past `at`, e.g. a day-1 antibiotic, whatever their age."""
+        frame = self._frames.current[Domain.MEDICATION_ORDERS]
+        active = frame[IS_TRUNCATED].astype(bool) & (frame[SOURCE_TABLE] == _PRESCRIPTIONS)
+        if "drug_type" in frame:
+            active &= (frame["drug_type"] != _BASE_DRUG_TYPE).fillna(True)
+        return _records(frame[active])
 
     def _core_item(self, variable: CoreVariable) -> Item:
         observed = self._core_rows(variable)
