@@ -14,8 +14,8 @@ from argus.data.domains import (
     TABLE_DOMAIN,
 )
 from conftest import (
-    AT, CURRENT_HADM, INFUSION_AMOUNT, INFUSION_AT, MINUTE, PENDING_LAB_STORED, PENDING_LAB_VALUE, SUBJECT,
-    SUBJECT_AMBIGUOUS, SUBJECT_NO_ICU, UNKNOWN_SUBJECT, Kind,
+    AT, CURRENT_HADM, HOUR, INFUSION_AMOUNT, INFUSION_AT, LATE_STORED_ORDER, MINUTE, PENDING_LAB_STORED,
+    PENDING_LAB_VALUE, SCHEDULED_TIMES, SUBJECT, SUBJECT_AMBIGUOUS, SUBJECT_NO_ICU, UNKNOWN_SUBJECT, Kind,
 )
 
 CODED_TABLES = ("diagnoses_icd", "drgcodes", "procedures_icd", "hcpcsevents", "discharge")
@@ -95,7 +95,7 @@ def _future_values(snapshot) -> set[tuple[str, str]]:
         for column in frame.select_dtypes(include="datetime").columns:
             late = frame[(frame[column] > at).fillna(False)]
             found |= {(table, column) for table in late[SOURCE_TABLE]}
-    return found
+    return found - SCHEDULED_TIMES
 
 
 def test_no_datetime_value_after_at(engine):
@@ -111,6 +111,16 @@ def test_pending_rows_hide_result_time(engine):
     pending = rows[rows[IS_PENDING].astype(bool)]
     assert not pending.empty
     assert pending[["storetime", "storedate"]].isna().all().all()
+
+
+def test_settled_interval_unchanged_after_late_storage(engine):
+    """protects=criterion 11: a completed infusion stored after `at` reads the same before and after storage;
+    fails_when=storetime is hidden at `at` and revealed later, an unflagged change to a settled row."""
+    def infusion(at):
+        rows = engine.get_snapshot(SUBJECT, at.to_pydatetime()).current.get(Domain.INPUTS)
+        return rows[rows["orderid"] == LATE_STORED_ORDER].drop(columns=[IS_PENDING, IS_TRUNCATED]).reset_index(drop=True)
+
+    pd.testing.assert_frame_equal(infusion(AT), infusion(AT + 2 * HOUR))
 
 
 def test_pending_lab_resolves_after_storetime(engine):

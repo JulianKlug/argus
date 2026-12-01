@@ -16,6 +16,7 @@ import pytest
 
 from argus.data import AmbiguousEncounterError, Domain, NotInIcuStayError, PatientSnapshot, SnapshotEngine
 from argus.data.domains import AVAILABLE_TIME, EVENT_TIME, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, SOURCE_TABLE
+from conftest import SCHEDULED_TIMES
 
 STORE_ENV = "ARGUS_STORE_DIR"
 SEED = 20261023
@@ -120,13 +121,17 @@ def test_no_row_after_at(sample):
 def test_no_datetime_value_after_at(sample):
     """protects=criterion 10 on every datetime column for real MIMIC timing (audit I2);
     fails_when=any visible row keeps a future time in any field, e.g. a pending culture's storetime;
-    no_claim=future facts in non-datetime fields."""
+    no_claim=future facts in non-datetime fields; planned times known at entry (SCHEDULED_TIMES)."""
+    late: dict[tuple[str, str], int] = {}
     for snapshot in sample.snapshots:
         at = pd.Timestamp(snapshot.at)
         for frame in (record.get(d) for record in (snapshot.current, snapshot.past) for d in Domain):
             for column in frame.select_dtypes(include="datetime").columns:
-                late = frame[(frame[column] > at).fillna(False)]
-                assert late.empty, (snapshot.subject_id, snapshot.at, column, late[SOURCE_TABLE].unique())
+                for table in frame.loc[(frame[column] > at).fillna(False), SOURCE_TABLE]:
+                    if (table, column) in SCHEDULED_TIMES:
+                        continue
+                    late[(table, column)] = late.get((table, column), 0) + 1
+    assert not late, late
 
 
 def test_current_past_split(sample):

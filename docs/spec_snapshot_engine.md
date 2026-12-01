@@ -159,9 +159,9 @@ columns below. `caregiver_id`, `provider_id`, `order_provider_id`, `enter_provid
 | prescriptions | MEDICATION_ORDERS | `max(starttime, poe.ordertime) <= at` (no poe → starttime) | `stoptime > at` → null |
 | pharmacy | MEDICATION_ORDERS | `coalesce(entertime, starttime) <= at` | `stoptime`, `expirationdate`, `verifiedtime` `> at` → null; `status` null unless `stoptime <= at` |
 | poe (+poe_detail) | ORDERS | `ordertime <= at` | `order_status` dropped; `discontinued_by_poe_id` null if that order's `ordertime > at` |
-| inputevents | INPUTS | `starttime <= at` | if `endtime > at`: `endtime, statusdescription, continueinnextdept` null; `amount *= (at-start)/(end-start)`; `is_truncated`; `storetime > at` null |
+| inputevents | INPUTS | `starttime <= at` | if `endtime > at`: `endtime, statusdescription, continueinnextdept` null; `amount *= (at-start)/(end-start)`; `is_truncated`; `storetime` always null |
 | ingredientevents | INPUT_INGREDIENTS | `starttime <= at` | as inputevents |
-| procedureevents | PROCEDURES | `starttime <= at` | if `endtime > at`: `endtime, statusdescription, continueinnextdept` null; `value *= (at-start)/(end-start)`; `is_truncated`; `storetime > at` null |
+| procedureevents | PROCEDURES | `starttime <= at` | if `endtime > at`: `endtime, statusdescription, continueinnextdept` null; `value *= (at-start)/(end-start)`; `is_truncated`; `storetime` always null |
 | outputevents | OUTPUTS | `max(charttime, st) <= at` | — |
 | radiology (+detail) | NOTES | `max(charttime, st) <= at` | — |
 | discharge (+detail) | NOTES | `max(charttime, st) <= at` **and** `hadm_id != current.hadm_id` | — |
@@ -210,7 +210,7 @@ Store location from `ARGUS_STORE_DIR` env var; tests needing real data are marke
 7. Fixture: infusion 10:00–16:00, amount 600, `at` = 12:00 → `amount == 200`, `endtime` null, `statusdescription` null, `is_truncated`.
 8. Fixture: for the current admission, `dischtime`, `deathtime`, `discharge_location`, `hospital_expire_flag`, current icustay `outtime`/`los`/`last_careunit` are null; no `dod` anywhere; zero `diagnoses_icd`, `drgcodes`, `procedures_icd`, `hcpcsevents`, discharge-note rows with current `hadm_id`.
 9. Fixture: discharge note of current admission with planted `storetime < at` is still not returned.
-10. Real data: 200 seeded-random `(subject_id, at)` inside ICU stays → every returned row has `available_time <= at` and `event_time <= at`, and no datetime column of any returned row is after `at`.
+10. Real data: 200 seeded-random `(subject_id, at)` inside ICU stays → every returned row has `available_time <= at` and `event_time <= at`, and no datetime column of any returned row is after `at`, except planned times set at entry (`pharmacy.starttime`, `emar.scheduletime`).
 11. Real data monotonicity: 50 subjects × 5 increasing `at` → `(source_table, source_row)` set at `at_i` ⊆ set at `at_{i+1}`; non-pending, non-truncated rows have identical values.
 12. Real data: every `current` row `event_time >= current_encounter.admittime`; every `past` row `<`.
 13. Real data: p95 `get_snapshot` latency ≤ 3 s over the 200-sample run (warm cache), reported with the command used. A regression tripwire, not a requirement: the study (50 patients, ~750 six-hour windows) spends ~30 min in the engine versus hours in LLM agents.

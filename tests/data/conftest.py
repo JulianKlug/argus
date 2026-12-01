@@ -63,6 +63,12 @@ PENDING_LAB_DRAWN = AT - 30 * MINUTE
 PENDING_LAB_STORED = AT + 30 * MINUTE
 PENDING_LAB_VALUE = 4.2
 
+LATE_STORED_ORDER = 9
+
+# Planned times set when the order is entered, not future facts: e.g. an eMAR dose scheduled for 08:00
+# charted at 07:50, a pharmacy order entered at 05:00 to start at 08:00.
+SCHEDULED_TIMES = frozenset({("emar", "scheduletime"), ("pharmacy", "starttime")})
+
 HEADERS = {
     "hosp/admissions": "subject_id,hadm_id,admittime,dischtime,deathtime,admission_type,admit_provider_id,admission_location,discharge_location,insurance,language,marital_status,race,edregtime,edouttime,hospital_expire_flag",
     "hosp/d_hcpcs": "code,category,long_description,short_description",
@@ -363,6 +369,11 @@ def _decisions(d: FixtureData) -> None:
           storetime=WINDOW_START + HOUR, amount=1.0, rate=0.05, statusdescription="ChangeDose/Rate", **drip)
     d.add("icu/inputevents", orderid=8, starttime=WINDOW_START + 2 * HOUR, endtime=WINDOW_START + 3 * HOUR,
           storetime=WINDOW_START + 2 * HOUR, amount=2.0, rate=0.10, statusdescription="Stopped", **drip)
+
+    # Completed before AT, row stored after AT: storetime must not change between snapshots (criterion 11).
+    d.add("icu/inputevents", orderid=LATE_STORED_ORDER, starttime=AT - 3 * HOUR, endtime=AT - 2 * HOUR,
+          storetime=AT + HOUR, itemid=NOREPI_ITEM, amount=60.0, amountuom="mL", statusdescription="FinishedRunning",
+          **stay)
 
 
 def fixture_data() -> FixtureData:

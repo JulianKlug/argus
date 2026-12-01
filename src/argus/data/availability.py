@@ -317,8 +317,9 @@ class Timeline:
         )
         _withhold(rows, running, [c for c in _INTERVAL_END_COLUMNS if c in rows])
 
-        # Rows are rewritten when the interval ends: a storetime after `at` dates that future edit.
-        _withhold(rows, _is_after(rows["storetime"], self._at), ["storetime"])
+        # Rows are rewritten when the interval ends: storetime dates that edit, possibly after `at`. Always withheld,
+        # so a settled row never changes when its storage time passes (criterion 11); no clinical content.
+        _withhold(rows, pd.Series(True, index=rows.index), ["storetime"])
         return self._finish(table, rows, rows["starttime"], rows["starttime"], is_truncated=running)
 
     def _outpatient(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
