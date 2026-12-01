@@ -582,7 +582,7 @@ Additionally:
 - **Oversized windows.** Windows whose decisions exceed the total fail explicitly.
 - **Note selection.** Notes fill greedily in priority order and stop at the first note whose shortest variant does not fit: a long past discharge summary can crowd out current radiology. Priority and summary fidelity are D9 and A7 questions.
 - **History beyond the lookback.** Outside core variables, ongoing intervals, active orders and pending tests, current-admission records older than `recent_lookback` (earlier culture results, procedures, stopped medications) are not rendered. Their recall depends on A2 summary memory (audit I5).
-- **Prescriptions edited after ordering.** Prescriptions are visible at `poe.ordertime` (audit I4); MIMIC-IV has no prescription storetime, so fields changed between ordering and start would show early.
+- **Prescriptions edited after ordering.** Prescriptions are visible at `max(poe.ordertime, pharmacy.entertime)` (audit I4); MIMIC-IV has no prescription storetime, so fields edited in place after entry would show early. Rows added to an order later are new rows, visible when entered.
 - **Ownership under budget.** A record omitted by its owning section is not offered to another section.
 - **Window-local trend IDs.** `T1`, `T2`, ... are unique within one window only; D8 messages must carry the window scope.
 - **Free-text dates.** Shifted dates inside note bodies are not rewritten; MIMIC-IV-Note masks most dates (`___`). Real-window tests check for calendar dates in the whole text.

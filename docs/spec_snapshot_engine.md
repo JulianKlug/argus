@@ -156,7 +156,7 @@ columns below. `caregiver_id`, `provider_id`, `order_provider_id`, `enter_provid
 | labevents | LABS | `charttime <= at` | if `max(charttime, st) > at`: `value, valuenum, valueuom, ref_range_*, flag, comments, storetime` null; `is_pending` |
 | microbiologyevents | MICROBIOLOGY | collection `coalesce(charttime, EOD(chartdate)) <= at` | if `max(collection, coalesce(st, EOD(storedate))) > at` or both null: `org_*, isolate_num, quantity, ab_*, dilution_*, interpretation, comments, storetime, storedate` null; `is_pending`; pending rows deduplicated on `(micro_specimen_id, test_itemid)` |
 | emar (+emar_detail) | MEDICATION_ADMINISTRATIONS | `max(charttime, st) <= at` | — |
-| prescriptions | MEDICATION_ORDERS | `coalesce(poe.ordertime, starttime) <= at`; `event_time` same (audit I4: visible when ordered; `starttime` may be after `at`, a planned time) | `stoptime > at` → null |
+| prescriptions | MEDICATION_ORDERS | `max(coalesce(poe.ordertime, starttime), pharmacy.entertime) <= at`; `event_time` = `coalesce(poe.ordertime, starttime)` (audit I4: visible when ordered; `starttime` may be after `at`, a planned time; a row added to the order later, e.g. pharmacy re-issue, visible when entered) | `stoptime > at` → null |
 | pharmacy | MEDICATION_ORDERS | `coalesce(entertime, starttime) <= at` | `stoptime`, `expirationdate`, `verifiedtime` `> at` → null; `status` null unless `stoptime <= at` |
 | poe (+poe_detail) | ORDERS | `ordertime <= at` | `order_status` dropped; `discontinued_by_poe_id` null if that order's `ordertime > at` |
 | inputevents | INPUTS | `starttime <= at` | if `endtime > at`: `endtime, statusdescription, continueinnextdept` null; `amount *= (at-start)/(end-start)`; `is_truncated`; `storetime` always null |

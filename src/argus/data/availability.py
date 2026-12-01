@@ -285,13 +285,15 @@ class Timeline:
         return visible[~duplicate].reset_index(drop=True)
 
     def _prescription(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
-        """coalesce(poe.ordertime, starttime) <= at; future stoptime withheld.
+        """max(coalesce(poe.ordertime, starttime), pharmacy.entertime) <= at; future stoptime withheld.
         Known when ordered (audit I4): an antibiotic ordered 05:00 to start 08:00 is visible at 05:00, starttime
-        kept as a planned time. Same event time as the D2 MEDICATION ORDER decision."""
+        kept as a planned time. Same event time as the D2 MEDICATION ORDER decision.
+        A row added to the order later (pharmacy re-issue, e.g. new dose entered 12:00) is visible when entered."""
         ordertime = _lookup(rows["poe_id"], self._poe_ordertimes())
         ordered = ordertime.astype(rows["starttime"].dtype).fillna(rows["starttime"])
+        entered = _lookup(rows["pharmacy_id"], self._pharmacy_entertimes()).astype(ordered.dtype)
         truncated = _withhold(rows, _is_after(rows["stoptime"], self._at), ["stoptime"])
-        return self._finish(table, rows, ordered, ordered, is_truncated=truncated)
+        return self._finish(table, rows, ordered, _latest(ordered, entered), is_truncated=truncated)
 
     def _pharmacy(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
         """coalesce(entertime, starttime) <= at; future times and unsettled status withheld."""
@@ -370,6 +372,11 @@ class Timeline:
         """poe_id -> ordertime over all the subject's orders."""
         poe = self._raw(Table.POE)
         return poe.drop_duplicates("poe_id").set_index("poe_id")["ordertime"]
+
+    def _pharmacy_entertimes(self) -> pd.Series:
+        """pharmacy_id -> entertime over all the subject's pharmacy rows."""
+        pharmacy = self._raw(Table.PHARMACY)
+        return pharmacy.drop_duplicates("pharmacy_id").set_index("pharmacy_id")["entertime"]
 
     def _dischtime_of(self, rows: pd.DataFrame) -> pd.Series:
         """Owning admission's dischtime per row; unknown admission -> NaT (never visible)."""

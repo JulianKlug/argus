@@ -16,6 +16,7 @@ from argus.data.domains import (
 from conftest import (
     AT, CURRENT_HADM, ED_LAB_ID, ED_OTHER_ADMISSION_LAB_ID, FUTURE_START_ORDERED, FUTURE_START_POE, HOUR,
     INFUSION_AMOUNT, INFUSION_AT, LATE_STORED_ORDER, MINUTE, PENDING_LAB_STORED, PENDING_LAB_VALUE, PRE_ED_LAB_ID,
+    REISSUED_ENTERED, REISSUED_PHARMACY_ID,
     SCHEDULED_TIMES, SUBJECT, SUBJECT_AMBIGUOUS, SUBJECT_NO_ICU, UNKNOWN_SUBJECT, Kind,
 )
 
@@ -134,6 +135,19 @@ def test_prescription_visible_at_ordertime(engine):
 
     orders = window.get(DecisionCategory.MEDICATION)
     assert (orders["poe_id"] == FUTURE_START_POE).sum() == 1
+
+
+def test_reissued_prescription_visible_when_entered(engine):
+    """protects=a row added to an existing order later (pharmacy re-issue) is hidden until entered;
+    fails_when=a row entered T+01:00 under an order from T-02:00 is visible at T."""
+    def reissued(at):
+        rx = engine.get_snapshot(SUBJECT, at.to_pydatetime()).current.get(Domain.MEDICATION_ORDERS)
+        return rx[rx["pharmacy_id"] == REISSUED_PHARMACY_ID]
+
+    assert reissued(AT).empty
+
+    row = reissued(REISSUED_ENTERED).iloc[0]
+    assert row[EVENT_TIME] == FUTURE_START_ORDERED and row[AVAILABLE_TIME] == REISSUED_ENTERED
 
 
 def test_pending_lab_resolves_after_storetime(engine):

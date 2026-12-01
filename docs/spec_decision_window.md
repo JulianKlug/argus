@@ -66,7 +66,8 @@ In window iff `start < known <= at`, `known = max(event_time, available_time)`: 
 belongs to the window where it first becomes visible and keeps its decision time. Consecutive
 windows list each decision exactly once. e.g. a setting applied 05:00 and charted 07:00: absent
 from (00:00, 06:00], listed in (06:00, 12:00] with `event_time` 05:00. Prescriptions are visible
-when ordered (audit I4): order 05:00, scheduled start 08:00 is listed in (00:00, 06:00]. Specimens:
+when ordered (audit I4): order 05:00, scheduled start 08:00 is listed in (00:00, 06:00]; a row the pharmacy adds to
+that order at 13:00 is listed in (12:00, 18:00] with `event_time` 05:00. Specimens:
 order visible at draw, so `known = event_time`.
 
 | Category | Source | Decision |

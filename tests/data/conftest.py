@@ -70,6 +70,9 @@ ED_LAB_ID, ED_OTHER_ADMISSION_LAB_ID, PRE_ED_LAB_ID = 5, 6, 7
 LATE_STORED_ORDER = 9
 FUTURE_START_POE = "1-4"
 FUTURE_START_ORDERED = AT - 2 * HOUR
+# Same order re-issued by pharmacy after AT, e.g. re-dispensed at a new dose: visible when entered, not ordered.
+REISSUED_PHARMACY_ID = 5
+REISSUED_ENTERED = AT + HOUR
 
 # Planned times set when the order is entered, not future facts: e.g. an eMAR dose scheduled for 08:00
 # charted at 07:50, an antibiotic ordered at 05:00 to start at 08:00.
@@ -303,11 +306,15 @@ def _orders(d: FixtureData) -> None:
     d.add("hosp/poe", poe_id=FUTURE_START_POE, poe_seq=4, ordertime=FUTURE_START_ORDERED, **order)
     d.add("hosp/prescriptions", pharmacy_id=4, poe_id=FUTURE_START_POE, poe_seq=4, starttime=AT + 2 * HOUR,
           stoptime=AT + DAY, **(rx | dict(drug="Ceftriaxone")))
+    d.add("hosp/prescriptions", Kind.SENTINEL, pharmacy_id=REISSUED_PHARMACY_ID, poe_id=FUTURE_START_POE, poe_seq=4,
+          starttime=AT + 3 * HOUR, stoptime=AT + DAY, **(rx | dict(drug="Ceftriaxone")))
 
     pharm = dict(subject_id=SUBJECT, hadm_id=CURRENT_HADM, medication="Norepinephrine", status="Discontinued")
     d.add("hosp/pharmacy", Kind.BOUNDARY, pharmacy_id=1, poe_id="1-2", entertime=AT, starttime=AT,
           stoptime=AT + DAY, verifiedtime=AT + MINUTE, expirationdate=AT + 2 * DAY, **pharm)
     d.add("hosp/pharmacy", Kind.SENTINEL, pharmacy_id=2, entertime=SENTINEL_TIME, starttime=AT - HOUR, **pharm)
+    d.add("hosp/pharmacy", Kind.SENTINEL, pharmacy_id=REISSUED_PHARMACY_ID, poe_id=FUTURE_START_POE,
+          entertime=REISSUED_ENTERED, starttime=AT + 3 * HOUR, **(pharm | dict(medication="Ceftriaxone")))
 
     emar = dict(subject_id=SUBJECT, hadm_id=CURRENT_HADM, enter_provider_id="P1", medication="Heparin",
                 event_txt="Administered")
