@@ -285,11 +285,13 @@ class Timeline:
         return visible[~duplicate].reset_index(drop=True)
 
     def _prescription(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
-        """max(starttime, poe.ordertime) <= at; future stoptime withheld."""
+        """coalesce(poe.ordertime, starttime) <= at; future stoptime withheld.
+        Known when ordered (audit I4): an antibiotic ordered 05:00 to start 08:00 is visible at 05:00, starttime
+        kept as a planned time. Same event time as the D2 MEDICATION ORDER decision."""
         ordertime = _lookup(rows["poe_id"], self._poe_ordertimes())
-        available = _latest(rows["starttime"], ordertime.astype(rows["starttime"].dtype))
+        ordered = ordertime.astype(rows["starttime"].dtype).fillna(rows["starttime"])
         truncated = _withhold(rows, _is_after(rows["stoptime"], self._at), ["stoptime"])
-        return self._finish(table, rows, rows["starttime"], available, is_truncated=truncated)
+        return self._finish(table, rows, ordered, ordered, is_truncated=truncated)
 
     def _pharmacy(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
         """coalesce(entertime, starttime) <= at; future times and unsettled status withheld."""

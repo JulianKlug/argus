@@ -7,16 +7,16 @@ import pytest
 
 import argus.data
 from argus.data import (
-    AmbiguousEncounterError, Domain, NotInIcuStayError, SnapshotEngine, SubjectNotFoundError,
+    AmbiguousEncounterError, DecisionCategory, Domain, NotInIcuStayError, SnapshotEngine, SubjectNotFoundError,
 )
 from argus.data.domains import (
     AVAILABLE_TIME, COMMON_COLUMNS, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, SOURCE_TABLE,
     TABLE_DOMAIN,
 )
 from conftest import (
-    AT, CURRENT_HADM, ED_LAB_ID, ED_OTHER_ADMISSION_LAB_ID, HOUR, INFUSION_AMOUNT, INFUSION_AT, LATE_STORED_ORDER,
-    MINUTE, PENDING_LAB_STORED, PENDING_LAB_VALUE, PRE_ED_LAB_ID, SCHEDULED_TIMES, SUBJECT, SUBJECT_AMBIGUOUS,
-    SUBJECT_NO_ICU, UNKNOWN_SUBJECT, Kind,
+    AT, CURRENT_HADM, ED_LAB_ID, ED_OTHER_ADMISSION_LAB_ID, FUTURE_START_ORDERED, FUTURE_START_POE, HOUR,
+    INFUSION_AMOUNT, INFUSION_AT, LATE_STORED_ORDER, MINUTE, PENDING_LAB_STORED, PENDING_LAB_VALUE, PRE_ED_LAB_ID,
+    SCHEDULED_TIMES, SUBJECT, SUBJECT_AMBIGUOUS, SUBJECT_NO_ICU, UNKNOWN_SUBJECT, Kind,
 )
 
 CODED_TABLES = ("diagnoses_icd", "drgcodes", "procedures_icd", "hcpcsevents", "discharge")
@@ -122,6 +122,18 @@ def test_settled_interval_unchanged_after_late_storage(engine):
         return rows[rows["orderid"] == LATE_STORED_ORDER].drop(columns=[IS_PENDING, IS_TRUNCATED]).reset_index(drop=True)
 
     pd.testing.assert_frame_equal(infusion(AT), infusion(AT + 2 * HOUR))
+
+
+def test_prescription_visible_at_ordertime(engine):
+    """protects=an order placed before `at` for a later start is known at ordering (audit I4), with its decision;
+    fails_when=an antibiotic ordered T-02:00 to start T+02:00 reads as not ordered."""
+    window = engine.get_window(SUBJECT, AT.to_pydatetime())
+    rx = window.snapshot.current.get(Domain.MEDICATION_ORDERS)
+    rx = rx[rx["poe_id"] == FUTURE_START_POE]
+    assert len(rx) == 1 and rx.iloc[0][EVENT_TIME] == FUTURE_START_ORDERED and rx.iloc[0]["starttime"] > AT
+
+    orders = window.get(DecisionCategory.MEDICATION)
+    assert (orders["poe_id"] == FUTURE_START_POE).sum() == 1
 
 
 def test_pending_lab_resolves_after_storetime(engine):

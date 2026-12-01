@@ -64,9 +64,10 @@ source row's own columns. One row per decision. `window <= 0` → `ValueError`.
 
 In window iff `start < known <= at`, `known = max(event_time, available_time)`: the decision
 belongs to the window where it first becomes visible and keeps its decision time. Consecutive
-windows list each decision exactly once. e.g. order 05:00, scheduled start 08:00 (visible 08:00):
-absent from (00:00, 06:00], listed in (06:00, 12:00] with `event_time` 05:00. Specimens: order
-visible at draw, so `known = event_time`.
+windows list each decision exactly once. e.g. a setting applied 05:00 and charted 07:00: absent
+from (00:00, 06:00], listed in (06:00, 12:00] with `event_time` 05:00. Prescriptions are visible
+when ordered (audit I4): order 05:00, scheduled start 08:00 is listed in (00:00, 06:00]. Specimens:
+order visible at draw, so `known = event_time`.
 
 | Category | Source | Decision |
 |---|---|---|
@@ -131,7 +132,7 @@ for the infusion link.
 2. Vent setting unchanged from before window → one CONTINUE; changed in window → CHANGE; first ever → START.
 3. Infusion: first segment START, rate change CHANGE, same-rate bag change none, diluent none, restart after gap START, Stopped STOP at endtime.
 4. Drip segment links to its active prescription; PRN bolus + drip both active → drip chosen by route.
-5. Prescription ordered before window, first visible in window (scheduled start) → ORDER at ordertime.
+5. Prescription ordered in the window with a scheduled start after `at` → ORDER at ordertime, listed in this window.
 6. Lab and micro decisions carry no result columns, one row per specimen; pending results invisible.
 7. emar rows never decisions.
 8. Event at exactly `at − window` excluded; at `at` included.
@@ -141,7 +142,7 @@ for the infusion link.
 12. Charted non-setting decisions (PCA rate, restraints) follow criterion 2 under their catalog category.
 13. poe Lab → TEST_ORDER, Consults → CONSULT, ADT → PATIENT_MOVEMENT, at order time.
 14. Planned / complication line removal → EQUIPMENT_REMOVAL STOP; unplanned removal → none; Foley interval end → EQUIPMENT_REMOVAL STOP.
-15. Consecutive windows: a decision visible only after its decision time (late charting, scheduled start) is listed once, in the window where it becomes visible.
+15. Consecutive windows: a decision visible only after its decision time (late charting) is listed once, in the window where it becomes visible; a prescription is listed in its ordering window.
 
 ## Residual Risks
 

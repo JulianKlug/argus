@@ -68,10 +68,12 @@ ED_ARRIVAL = pd.Timestamp("2180-01-08 06:00")
 ED_LAB_ID, ED_OTHER_ADMISSION_LAB_ID, PRE_ED_LAB_ID = 5, 6, 7
 
 LATE_STORED_ORDER = 9
+FUTURE_START_POE = "1-4"
+FUTURE_START_ORDERED = AT - 2 * HOUR
 
 # Planned times set when the order is entered, not future facts: e.g. an eMAR dose scheduled for 08:00
-# charted at 07:50, a pharmacy order entered at 05:00 to start at 08:00.
-SCHEDULED_TIMES = frozenset({("emar", "scheduletime"), ("pharmacy", "starttime")})
+# charted at 07:50, an antibiotic ordered at 05:00 to start at 08:00.
+SCHEDULED_TIMES = frozenset({("emar", "scheduletime"), ("pharmacy", "starttime"), ("prescriptions", "starttime")})
 
 HEADERS = {
     "hosp/admissions": "subject_id,hadm_id,admittime,dischtime,deathtime,admission_type,admit_provider_id,admission_location,discharge_location,insurance,language,marital_status,race,edregtime,edouttime,hospital_expire_flag",
@@ -297,6 +299,10 @@ def _orders(d: FixtureData) -> None:
     d.add("hosp/prescriptions", Kind.SENTINEL, pharmacy_id=2, poe_id="1-3", poe_seq=3, starttime=AT - HOUR,
           stoptime=AT + DAY, **rx)
     d.add("hosp/prescriptions", Kind.SENTINEL, pharmacy_id=3, starttime=SENTINEL_TIME, **rx)
+    # Ordered before AT for a scheduled start after AT (audit I4): visible at ordertime.
+    d.add("hosp/poe", poe_id=FUTURE_START_POE, poe_seq=4, ordertime=FUTURE_START_ORDERED, **order)
+    d.add("hosp/prescriptions", pharmacy_id=4, poe_id=FUTURE_START_POE, poe_seq=4, starttime=AT + 2 * HOUR,
+          stoptime=AT + DAY, **(rx | dict(drug="Ceftriaxone")))
 
     pharm = dict(subject_id=SUBJECT, hadm_id=CURRENT_HADM, medication="Norepinephrine", status="Discontinued")
     d.add("hosp/pharmacy", Kind.BOUNDARY, pharmacy_id=1, poe_id="1-2", entertime=AT, starttime=AT,

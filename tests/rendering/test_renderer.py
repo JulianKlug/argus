@@ -572,3 +572,12 @@ def test_recent_evidence_ranked_by_known_time():
     labs = _section(result.text, "RECENT EVIDENCE")
     assert "Vancomycin: 31.2" in labs
     assert "Magnesium: 1.6" not in labs
+
+
+def test_prescription_planned_start_rendered():
+    """protects=an order known before its start says when it starts (audit I4); fails_when=an antibiotic ordered
+    T-02:00 to start T+02:00 reads as given at T-02:00."""
+    window = make_window({Domain.MEDICATION_ORDERS: [
+        row("prescriptions", 1, AT - 2 * H, "Ceftriaxone", drug="Ceftriaxone", starttime=AT + 2 * H),
+    ]})
+    assert re.search(r"T-02:00 Ceftriaxone[^\n]*starts T\+02:00", _section(render(window).text, "RECENT EVIDENCE"))

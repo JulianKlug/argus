@@ -68,7 +68,7 @@ RECORD_FIELDS: dict[str, tuple[Field, ...]] = {
     "poe_detail": (_f("field_value"),),
     "prescriptions": (
         _f("dose_val_rx", "dose_unit_rx"), _f("route"), _f("doses_per_24_hrs", prefix="doses/24h "),
-        _f("stoptime", prefix="until "),
+        _f("starttime", prefix="starts "), _f("stoptime", prefix="until "),
     ),
     "pharmacy": (_f("route"), _f("frequency"), _f("infusion_type"), _f("status"), _f("stoptime", prefix="until ")),
     "emar": (_f("event_txt"),),
