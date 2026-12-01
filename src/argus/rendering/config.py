@@ -25,7 +25,7 @@ _SELECTION_KEYS = {
     "recent_lookback_hours", "trend_lookback_hours", "trend_min_points", "past_dx_per_admission",
     "recent_domain_priority", "note_section_priority", "contentless_orders", "documented_delay_minutes",
 }
-_CORE_KEYS = {"table", "itemid", "label"}
+_CORE_KEYS = {"table", "itemid", "itemids", "label"}
 
 
 class Demographics(Enum):
@@ -35,8 +35,10 @@ class Demographics(Enum):
 
 @dataclass(frozen=True)
 class CoreVariable:
+    """One clinical variable over one or more itemids, e.g. temperature charted in F (223761) or C (223762)."""
+
     table: str
-    itemid: int
+    itemids: tuple[int, ...]
     label: str
 
 
@@ -148,7 +150,7 @@ def _order_keys(value) -> tuple[str, ...]:
 
 
 def _core_variables(value) -> tuple[CoreVariable, ...]:
-    """Unique (table, itemid) and labels; tables limited to CORE_TABLES."""
+    """Each (table, itemid) claimed once, unique labels; tables limited to CORE_TABLES."""
     if not isinstance(value, list) or not value:
         raise RenderingConfigError("core_variables: non-empty list required")
 
@@ -163,13 +165,26 @@ def _core_variables(value) -> tuple[CoreVariable, ...]:
         label = entry.get("label")
         if not isinstance(label, str) or not label.strip():
             raise RenderingConfigError(f"{where}.label required")
-        variables.append(CoreVariable(entry["table"], _positive(entry.get("itemid"), f"{where}.itemid"), label))
+        variables.append(CoreVariable(entry["table"], _itemids(entry, where), label))
 
-    keys = [(v.table, v.itemid) for v in variables]
+    keys = [(v.table, itemid) for v in variables for itemid in v.itemids]
     labels = [v.label for v in variables]
     if len(set(keys)) != len(keys) or len(set(labels)) != len(labels):
         raise RenderingConfigError("core_variables: duplicate variable or label")
     return tuple(variables)
+
+
+def _itemids(entry: dict, where: str) -> tuple[int, ...]:
+    """Exactly one of `itemid = 1` or `itemids = [1, 2]` (non-empty)."""
+    if ("itemid" in entry) == ("itemids" in entry):
+        raise RenderingConfigError(f"{where}: exactly one of itemid, itemids required")
+    if "itemid" in entry:
+        return (_positive(entry["itemid"], f"{where}.itemid"),)
+
+    itemids = entry["itemids"]
+    if not isinstance(itemids, list) or not itemids:
+        raise RenderingConfigError(f"{where}.itemids: non-empty list required")
+    return tuple(_positive(itemid, f"{where}.itemids") for itemid in itemids)
 
 
 def _table(raw: dict, key: str) -> dict:

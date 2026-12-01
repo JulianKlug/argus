@@ -410,7 +410,7 @@ class _Render:
 
     def _core_rows(self, variable: CoreVariable) -> pd.DataFrame:
         frame = self._frames.current[_CORE_DOMAINS[variable.table]]
-        return frame[(frame[SOURCE_TABLE] == variable.table) & (frame["itemid"] == variable.itemid).fillna(False)]
+        return frame[(frame[SOURCE_TABLE] == variable.table) & frame["itemid"].isin(variable.itemids)]
 
     def _citations(self, source: SourceRow) -> list[str]:
         """Decision refs of a decision-owned row, else its record ref."""

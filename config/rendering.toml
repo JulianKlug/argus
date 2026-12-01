@@ -103,7 +103,7 @@ label = "SpO2"
 
 [[core_variables]]
 table = "chartevents"
-itemid = 223761
+itemids = [223761, 223762]   # F, C: 0.8% of ICU stays chart only C
 label = "Temperature"
 
 [[core_variables]]

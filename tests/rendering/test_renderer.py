@@ -602,3 +602,12 @@ def test_active_orders_in_current_state():
     assert re.search(r"since T-3d 00:00 Ceftriaxone: 1 g, IV[^\n]*ONGOING AT WINDOW END", current)
     assert "Vancomycin" not in current
     assert "Sodium Chloride" not in current
+
+
+def test_celsius_temperature_is_core():
+    """protects=a stay charting temperature only in Celsius shows it (audit I6); fails_when=Temperature reads
+    NOT RECORDED while 223762 values exist."""
+    window = make_window({Domain.CHARTED_OBSERVATIONS: [
+        row("chartevents", 1, AT - H, "Temperature Celsius", itemid=223762, value="38.4", valuenum=38.4, valueuom="°C"),
+    ]})
+    assert re.search(r"Temperature: 38\.4 °C", _section(render(window).text, "CURRENT STATE"))

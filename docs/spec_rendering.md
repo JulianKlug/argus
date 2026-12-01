@@ -236,7 +236,7 @@ A record, core value, trend point or note whose `available_time` falls in a late
 
 ### Core variables
 
-A fixed list in `config/rendering.toml`, keyed by `(source table, itemid)` with a display label. The initial list:
+A fixed list in `config/rendering.toml`, keyed by source table and one or more itemids (`itemid` or `itemids`) with a display label; each itemid belongs to one variable. The initial list:
 
 | Group | Variables |
 |---|---|
@@ -245,7 +245,7 @@ A fixed list in `config/rendering.toml`, keyed by `(source table, itemid)` with 
 | Respiratory support | FiO2, PEEP set, ventilator mode |
 | Labs | Lactate, creatinine, urea nitrogen, potassium, sodium, glucose, hemoglobin, platelets, WBC, bilirubin total, INR, blood gas pH, pO2, pCO2 |
 
-Blood gas items (50820, 50821, 50818) do not encode the specimen; they are labelled "blood gas", not "arterial". Temperature is the Fahrenheit item (223761).
+Blood gas items (50820, 50821, 50818) do not encode the specimen; they are labelled "blood gas", not "arterial". Temperature spans the Fahrenheit (223761) and Celsius (223762) items (audit I6: 0.8% of ICU stays chart only Celsius); the latest of either is shown in its own unit, and trends split by unit.
 
 `scripts/measure_rendering.py` reports each core variable's presence rate. Changing the list changes `config_digest`.
 
