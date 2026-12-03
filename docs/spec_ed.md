@@ -611,6 +611,8 @@ It contains:
 3. Chief complaint.
 4. Triage acuity.
 5. Initial triage observations.
+6. Medication history: every visible medication-reconciliation entry of the qualifying encounter, one line each
+   (classes listed once), labelled as not proof of intake or administration; `NOT RECORDED` when none is visible.
 
 The block is present in every window of the current admission, independently of the recent-evidence lookback.
 
@@ -668,7 +670,7 @@ Once records fall outside the lookback, they remain accessible in the D1 snapsho
 
 The mandatory chief complaint and triage context remain in the header.
 
-Medication reconciliation is the patient's documented home-medication list and stays relevant for the whole stay (e.g. a held anticoagulant). Under the 24 h lookback it leaves the prompt after the first windows following ED departure. The primary condition accepts this: it keeps the header bounded and the D5 ownership rules unchanged, and the list remains reachable through D1. Rendering medication reconciliation in the header for every window is an A7 arm, measured for token cost and contribution.
+Medication reconciliation is the patient's documented home-medication list and stays relevant for the whole stay (e.g. a held anticoagulant). Under the 24 h lookback it would leave the prompt after the first windows following ED departure, and on real windows ED evidence is crowded out of the remaining budget (median 0 rendered ED tokens, `docs/rendering_budget.md`). The primary condition therefore renders it in the header every window (`ed_medication_history = "header"`, revised 2026-12-03). Medication lists are bounded per encounter (MIMIC-IV-ED: median 7, p99 29, max 92 entries). Rendering it as budgeted recent evidence instead (`"recent_evidence"`) is an A7 arm.
 
 Historical ED records from unrelated encounters remain available in the past snapshot. D10 does not expand the default `PAST_ADMISSIONS` rendering to include every previous ED visit.
 
@@ -698,7 +700,7 @@ ED values are not presented as current ICU measurements.
 
 Retain the D5 ownership rules:
 
-- ED encounter and selected triage records belong to the header.
+- ED encounter, selected triage and medication-reconciliation records belong to the header.
 - Additional eligible ED records belong to recent evidence.
 - A source record appears in one rendering section only.
 - Repeated references may point to the same record.
@@ -844,7 +846,7 @@ D10 establishes four admission-context variants for A7:
 |---|---|
 | Primary ED context | Contemporaneous ED information under the specified visibility assumptions |
 | ED context withheld | Existing D1/D5 context without ED module information |
-| Medication history in header | Primary ED context, with medication reconciliation rendered in the header every window |
+| Medication history as recent evidence | Primary ED context, with medication reconciliation in budgeted recent evidence (24 h lookback) instead of the header |
 | Retrospective enrichment | ED billing diagnoses or extracted admission fields from discharge summaries |
 
 The conditions use identical development patients and evaluation windows.
@@ -1086,6 +1088,7 @@ The retrospective extraction and diagnosis-enrichment experimentation may be imp
 | `src/argus/data/domains.py` | Add ED tables, domain and identifier |
 | `src/argus/data/store.py` | Extend source labels; `EdModule` detection |
 | `src/argus/data/encounters.py` | New: shared ED encounter linkage |
+| `src/argus/exposure.py` | New: shared D5/D10 exposure-file format and D6 parser |
 | `src/argus/data/availability.py` | ED identifier normalisation, `hadm_id` inheritance, availability, redaction and pre-`split()` exclusion |
 | `src/argus/data/snapshot.py` | `CurrentEncounter.ed_stay_id`, `PatientSnapshot.ed_module`; correct the stale `current`/`past` comments to the I3 rule |
 | `src/argus/data/engine.py` | Assemble ED context through existing snapshot interface |
@@ -1099,7 +1102,7 @@ The retrospective extraction and diagnosis-enrichment experimentation may be imp
 | `tests/data/test_ed.py` | New: ED linkage and visibility tests |
 | `tests/data/test_build_store.py` | ED conversion tests |
 | `tests/data/test_engine_real.py` | ED visibility and amended current/past invariants |
-| `tests/rendering/test_ed.py` | New: ED rendering and isolation tests |
+| `tests/rendering/test_ed_rendering.py` | New: ED rendering and isolation tests (distinct basename: no test packages) |
 | `docs/spec_ed.md` | This specification |
 | `docs/spec_snapshot_engine.md` | Amend domain and availability contracts |
 | `docs/spec_rendering.md` | Amend header, ownership and ED evidence rules |

@@ -165,3 +165,46 @@ Budgets fixed in `config/rendering.toml`; initial values confirmed except trends
 Quotas are caps, not reservations: tokens a quota section leaves unused go to recent evidence.
 
 Residual risks: recent evidence is budget-limited in most windows; Coverage reports omissions per domain. Whether the selection policy impairs detection of specific error categories is an A7 question; token compliance alone does not establish information sufficiency.
+
+## D10: ED-linked windows (format_version 2)
+
+| Item | Value |
+|---|---|
+| Command | `… measure_rendering.py --ed-linked-only --exposure-source D10 --subjects-out <outside repo> --out <json> --workers 12` |
+| Config digest | `329a2264bb9459b057014e5b2b7185b26c1a5334e7a2dc846591c50263edc38d` |
+| Store manifest SHA256 | `4c7b28fd0df9e62f91ecd6a51befdfd0ad1edbfc904ff73b905b02530a3fb52f` (MIMIC-IV 3.1 + Note + ED 2.2, 41 tables) |
+| Sample | 200 random + 50 heavy windows of ICU stays with a qualifying ED encounter, same seeds |
+| Excluded from D6 validation | 346 subjects, D10 exposure file outside Git |
+
+Mandatory failures: **0 / 250**. Reference ID collisions: **0**. Budget total unchanged (16,000).
+
+Tokens median / p95 / max, all 250 windows; qwen27 · mistral24 · medgemma27.
+
+| Measure | qwen27 | mistral24 | medgemma27 |
+|---|---|---|---|
+| ED admission-context header block (added mandatory tokens) | 134 / 143 / 146 | 133 / 142 / 145 | 130 / 140 / 143 |
+| Header, budgeted | 369 / 569 / 824 | 369 / 578 / 834 | 358 / 552 / 787 |
+| Recent evidence, budgeted | 7,602 / 11,228 / 12,545 | 7,818 / 11,590 / 12,957 | 7,448 / 11,084 / 12,352 |
+| ED records in recent evidence, budgeted | 0 / 314 / 1,825 | 0 / 330 / 1,889 | 0 / 307 / 1,797 |
+| Total, budgeted | 15,655 / 15,787 / 15,885 | 15,972 / 15,996 / 16,000 | 15,282 / 15,414 / 15,461 |
+
+ED rows per window (current admission): 22 / 45 / 112. ED records omitted from recent evidence by budget: 0 / 28 / 43.
+Latency (s, median / p95 / max): `get_window` 1.64 / 2.32 / 2.88; render 1.01 / 1.95 / 3.15.
+
+Reading: the ED block costs ~135 mandatory tokens (≤ 146), taken from the recent-evidence remainder. ED records are
+mostly outside the 24 h lookback (median 0 rendered tokens): medication history leaves the prompt after the first
+windows, as accepted in `spec_ed.md` (header placement is an A7 arm).
+
+### Revision: medication history in the header (2026-12-03)
+
+`ed_medication_history = "header"` (spec_ed.md). Same sample and seeds. Config digest
+`cedfcd74f26212994a5a59cec61a9dc9fd5db466e732f3a696eea2bf38bec94c`. Mandatory failures **0 / 250**; collisions **0**.
+
+| Measure | qwen27 | mistral24 | medgemma27 |
+|---|---|---|---|
+| ED header block incl. medication history | 358 / 810 / 1,184 | 352 / 800 / 1,163 | 338 / 757 / 1,091 |
+| Header, budgeted | 614 / 1,137 / 1,435 | 613 / 1,132 / 1,418 | 583 / 1,073 / 1,337 |
+| Recent evidence, budgeted | 7,261 / 11,065 / 12,526 | 7,476 / 11,403 / 12,937 | 7,133 / 10,875 / 12,332 |
+
+Medication history costs ~220 extra mandatory tokens at the median (~670 at p95), taken from recent evidence
+(median −340 mistral24). Render latency median / p95 / max: 0.97 / 1.85 / 3.20 s.
