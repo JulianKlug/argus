@@ -20,6 +20,14 @@ class Domain(Enum):
     DIAGNOSES = "diagnoses"
     NOTES = "notes"
     OUTPATIENT_MEASUREMENTS = "outpatient_measurements"
+    ED_CONTEXT = "ed_context"  # MIMIC-IV-ED: encounter, triage, vitals, reconciliation, dispensing (spec_ed.md)
+
+
+class EdModule(Enum):
+    """MIMIC-IV-ED state of the store; an absent module is not a patient without ED record."""
+
+    COMPLETE = "complete"
+    NOT_INSTALLED = "not_installed"  # no ed/ entry in manifest, no ed/ directory
 
 
 class Table(Enum):
@@ -53,6 +61,12 @@ class Table(Enum):
     DISCHARGE_DETAIL = "note/discharge_detail"
     RADIOLOGY = "note/radiology"
     RADIOLOGY_DETAIL = "note/radiology_detail"
+    EDSTAYS = "ed/edstays"
+    TRIAGE = "ed/triage"
+    VITALSIGN = "ed/vitalsign"
+    MEDRECON = "ed/medrecon"
+    PYXIS = "ed/pyxis"
+    ED_DIAGNOSIS = "ed/diagnosis"
 
     # Dictionaries: label joins only, never exposed.
     D_ITEMS = "icu/d_items"
@@ -95,7 +109,15 @@ TABLE_DOMAIN: dict[Table, Domain] = {
     Table.DISCHARGE: Domain.NOTES,
     Table.DISCHARGE_DETAIL: Domain.NOTES,
     Table.OMR: Domain.OUTPATIENT_MEASUREMENTS,
+    Table.EDSTAYS: Domain.ED_CONTEXT,
+    Table.TRIAGE: Domain.ED_CONTEXT,
+    Table.VITALSIGN: Domain.ED_CONTEXT,
+    Table.MEDRECON: Domain.ED_CONTEXT,
+    Table.PYXIS: Domain.ED_CONTEXT,
+    Table.ED_DIAGNOSIS: Domain.ED_CONTEXT,  # never visible in the primary snapshot
 }
+
+ED_TABLES = (Table.EDSTAYS, Table.TRIAGE, Table.VITALSIGN, Table.MEDRECON, Table.PYXIS, Table.ED_DIAGNOSIS)
 
 # Leading columns of every domain DataFrame, in order.
 SOURCE_TABLE = "source_table"
@@ -112,6 +134,11 @@ COMMON_COLUMNS = (
     SOURCE_TABLE, SOURCE_ROW, HADM_ID, STAY_ID,
     EVENT_TIME, AVAILABLE_TIME, IS_PENDING, IS_TRUNCATED, LABEL,
 )
+
+# ED rows: source `stay_id` (ED encounter) renamed, so `stay_id` stays the ICU stay (null on ED rows).
+ED_STAY_ID = "ed_stay_id"
+# True where event time is approximated, not observed: triage takes ED arrival.
+TIME_APPROXIMATED = "is_time_approximated"
 
 
 class DecisionCategory(Enum):

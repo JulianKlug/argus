@@ -15,3 +15,7 @@ class NotInIcuStayError(SnapshotError):
 
 class AmbiguousEncounterError(SnapshotError):
     """More than one admission contains `at`."""
+
+
+class IncompleteEdModuleError(SnapshotError):
+    """ED tables partly installed, or manifest and Parquet disagree: never served as partial data."""

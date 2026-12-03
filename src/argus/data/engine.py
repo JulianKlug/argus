@@ -69,6 +69,7 @@ class SnapshotEngine:
             current_encounter=self._current_encounter(encounter),
             current=ClinicalRecord(current),
             past=ClinicalRecord(past),
+            ed_module=self._store.ed_module,
         )
 
     def _domain_frame(self, timeline: Timeline, domain: Domain) -> pd.DataFrame:
@@ -98,4 +99,5 @@ class SnapshotEngine:
             stay_id=int(icustay["stay_id"]),
             icu_intime=_to_datetime(icustay["intime"]),
             first_careunit=icustay["first_careunit"],
+            ed_stay_id=encounter.ed_stay_id,
         )

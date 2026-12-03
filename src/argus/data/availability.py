@@ -15,9 +15,10 @@ from dataclasses import dataclass
 import pandas as pd
 
 from argus.data.domains import (
-    AVAILABLE_TIME, COMMON_COLUMNS, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED,
-    SOURCE_ROW, SOURCE_TABLE, STAY_ID, Table,
+    AVAILABLE_TIME, COMMON_COLUMNS, ED_STAY_ID, ED_TABLES, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED,
+    SOURCE_ROW, SOURCE_TABLE, STAY_ID, TIME_APPROXIMATED, EdModule, Table,
 )
+from argus.data.encounters import select_admission_ed, valid_chronology
 from argus.data.errors import AmbiguousEncounterError, NotInIcuStayError, SubjectNotFoundError
 from argus.data.store import ROW_COLUMN, MimicStore
 
@@ -38,6 +39,11 @@ _INTERVAL_END_COLUMNS = ("endtime", "statusdescription", "continueinnextdept")
 _POE_HIDDEN_COLUMNS = ["order_status"]
 _YEAR_GROUP_SEPARATOR = "-"  # anchor_year_group, e.g. "2014 - 2016"
 
+# ED encounter outcome, known only at departure.
+_ED_DEPARTURE_COLUMNS = ("outtime", "disposition")
+_ED_SOURCE_STAY = "stay_id"  # MIMIC-IV-ED encounter id, renamed ED_STAY_ID on entry
+_ED_PARENT_KEEP = "_keep"
+
 # Detail table -> (parent table, join key). Detail rows inherit the parent's visibility.
 _DETAIL_PARENTS = {
     Table.EMAR_DETAIL: (Table.EMAR, "emar_id"),
@@ -53,6 +59,7 @@ class Encounter:
 
     admission: pd.Series
     icustay: pd.Series
+    ed_stay_id: int | None  # qualifying ED encounter of the current admission (spec_ed.md)
 
 
 def _latest(clinical: pd.Series, stored: pd.Series) -> pd.Series:
@@ -101,6 +108,9 @@ class Timeline:
         self._raw_cache: dict[Table, pd.DataFrame] = {}
         self._visible_cache: dict[Table, pd.DataFrame] = {}
         self._current_hadm_id: int | None = None
+        self._ed_stay_id: int | None = None
+        self._episode_start: pd.Timestamp | None = None
+        self._ed_parent_cache: pd.DataFrame | None = None
 
         self._rules: dict[Table, Callable[[Table, pd.DataFrame], pd.DataFrame]] = {
             Table.CHARTEVENTS: self._charted,
@@ -126,6 +136,12 @@ class Timeline:
             Table.ICUSTAYS: self._icustay,
             Table.TRANSFERS: self._transfer,
             Table.SERVICES: self._service,
+            Table.EDSTAYS: self._ed_stay,
+            Table.TRIAGE: self._ed_triage,
+            Table.VITALSIGN: self._ed_charted,
+            Table.MEDRECON: self._ed_charted,
+            Table.PYXIS: self._ed_charted,
+            Table.ED_DIAGNOSIS: self._ed_diagnosis,
         }
 
     # ── public API ────────────────────────────────────────────────────────
@@ -169,13 +185,24 @@ class Timeline:
 
         # Prefer the stay belonging to the current admission.
         same_admission = in_icu[in_icu[HADM_ID] == self._current_hadm_id]
-        stay_id = (same_admission if not same_admission.empty else in_icu).iloc[0][STAY_ID]
+        stay = (same_admission if not same_admission.empty else in_icu).iloc[0]
+
+        # Current episode starts at ED registration or admission, whichever is first (audit I3).
+        current = containing.iloc[0]
+        self._episode_start = current["admittime"]
+        if not pd.isna(current["edregtime"]):
+            self._episode_start = min(current["admittime"], current["edregtime"])
+
+        if self._store.ed_module is EdModule.COMPLETE:
+            ed = select_admission_ed(self._raw(Table.EDSTAYS), self._subject_id, self._current_hadm_id, stay["intime"])
+            self._ed_stay_id = None if ed is None else ed.ed_stay_id
 
         admission = self.visible(Table.ADMISSIONS)
         icustay = self.visible(Table.ICUSTAYS)
         return Encounter(
             admission=admission[admission[HADM_ID] == self._current_hadm_id].iloc[0],
-            icustay=icustay[icustay[STAY_ID] == stay_id].iloc[0],
+            icustay=icustay[icustay[STAY_ID] == stay[STAY_ID]].iloc[0],
+            ed_stay_id=self._ed_stay_id,
         )
 
     def visible(self, table: Table) -> pd.DataFrame:
@@ -184,6 +211,11 @@ class Timeline:
         Requires current_encounter() first: some rules depend on the current admission.
         """
         if table in self._visible_cache:
+            return self._visible_cache[table]
+
+        # No ED module: empty frame with the ED schema, so Domain.ED_CONTEXT exists in both periods.
+        if table in ED_TABLES and self._store.ed_module is EdModule.NOT_INSTALLED:
+            self._visible_cache[table] = pd.DataFrame({c: pd.Series(dtype=object) for c in (*COMMON_COLUMNS, ED_STAY_ID)})
             return self._visible_cache[table]
 
         rows = self._raw(table).copy()
@@ -365,6 +397,77 @@ class Timeline:
 
     def _service(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
         return self._finish(table, rows, rows["transfertime"], rows["transfertime"])
+
+    # ── MIMIC-IV-ED (spec_ed.md) ──────────────────────────────────────────
+    # No ED row reaches the current period unless it belongs to the qualifying encounter: other encounters
+    # are kept only if they ended before the current episode, not linked to it, and every row predates it.
+    #
+    #   qualifying (same hadm, left by ICU admission)     -> kept, current via hadm_id
+    #   same hadm, not qualifying                         -> excluded
+    #   earlier admission, or unlinked and ended before   -> kept, past
+    #   unlinked, overlapping or after the episode start  -> excluded
+    #   invalid chronology, orphan or other subject       -> excluded
+
+    def _ed_stay(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
+        """edstays: visible at arrival; departure and disposition withheld until departure."""
+        rows = rows.rename(columns={_ED_SOURCE_STAY: ED_STAY_ID})
+        keep = self._ed_keep(rows[ED_STAY_ID], rows["intime"])
+        truncated = _withhold(rows, _is_after(rows["outtime"], self._at), _ED_DEPARTURE_COLUMNS)
+        return self._finish(table, rows, rows["intime"], rows["intime"], is_truncated=truncated, extra_keep=keep)
+
+    def _ed_triage(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
+        """triage has no time of its own: ED arrival approximates it (flagged)."""
+        rows = self._ed_child(rows)
+        rows[TIME_APPROXIMATED] = True
+        keep = self._ed_keep(rows[ED_STAY_ID], rows["intime"])
+        arrival = rows.pop("intime")
+        return self._finish(table, rows, arrival, arrival, extra_keep=keep)
+
+    def _ed_charted(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
+        """vitalsign, medrecon, pyxis: own charttime; a null charttime is never imputed (row dropped)."""
+        rows = self._ed_child(rows).drop(columns=["intime"])
+        keep = self._ed_keep(rows[ED_STAY_ID], rows["charttime"])
+        return self._finish(table, rows, rows["charttime"], rows["charttime"], extra_keep=keep)
+
+    def _ed_diagnosis(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
+        """Retrospective billing codes, coding time unknown: never visible in the primary condition."""
+        rows = self._ed_child(rows).drop(columns=["intime"])
+        never = pd.Series(False, index=rows.index)
+        departure = _lookup(rows[ED_STAY_ID], self._ed_parents()["outtime"])
+        return self._finish(table, rows, departure, pd.Series(pd.NaT, index=rows.index), extra_keep=never)
+
+    def _ed_child(self, rows: pd.DataFrame) -> pd.DataFrame:
+        """Rename the ED id, inner-join the subject's own parent stay: hadm_id and arrival from the parent.
+        A child whose stay is missing or belongs to another subject is dropped."""
+        rows = rows.rename(columns={_ED_SOURCE_STAY: ED_STAY_ID})
+        parents = self._ed_parents()[[HADM_ID, "intime"]]
+        merged = rows.merge(parents, left_on=ED_STAY_ID, right_index=True, how="inner", sort=False)
+        return merged.sort_values(ROW_COLUMN, kind="mergesort").reset_index(drop=True)
+
+    def _ed_parents(self) -> pd.DataFrame:
+        """ed_stay_id -> hadm_id, intime, outtime, keep (eligible for the snapshot at all), unredacted."""
+        if self._ed_parent_cache is not None:
+            return self._ed_parent_cache
+
+        stays = self._raw(Table.EDSTAYS)
+        qualifying = (stays[_ED_SOURCE_STAY] == self._ed_stay_id).fillna(False).astype(bool)
+        other_admission = (stays[HADM_ID] != self._current_hadm_id).fillna(True).astype(bool)
+        ended_before = (stays["outtime"] < self._episode_start).fillna(False).astype(bool)
+        keep = qualifying | (valid_chronology(stays) & other_admission & ended_before)
+
+        parents = stays.assign(**{_ED_PARENT_KEEP: keep, "_qualifying": qualifying})
+        parents = parents.drop_duplicates(_ED_SOURCE_STAY).set_index(_ED_SOURCE_STAY)
+        self._ed_parent_cache = parents[[HADM_ID, "intime", "outtime", _ED_PARENT_KEEP, "_qualifying"]]
+        return self._ed_parent_cache
+
+    def _ed_keep(self, ed_stay_ids: pd.Series, event_time: pd.Series) -> pd.Series:
+        """Rows of the qualifying encounter, or of an eligible earlier encounter recorded before the episode."""
+        parents = self._ed_parents()
+        # map, not _lookup: an unknown id must give False, never NaN cast to True.
+        qualifying = ed_stay_ids.map(parents["_qualifying"]).fillna(False).astype(bool)
+        eligible = ed_stay_ids.map(parents[_ED_PARENT_KEEP]).fillna(False).astype(bool)
+        before_episode = (event_time < self._episode_start).fillna(False).astype(bool)
+        return qualifying | (eligible & before_episode)
 
     # ── lookups ───────────────────────────────────────────────────────────
 

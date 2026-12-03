@@ -14,8 +14,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from argus.data import AmbiguousEncounterError, Domain, NotInIcuStayError, PatientSnapshot, SnapshotEngine
-from argus.data.domains import AVAILABLE_TIME, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, SOURCE_TABLE
+from argus.data import AmbiguousEncounterError, Domain, EdModule, NotInIcuStayError, PatientSnapshot, SnapshotEngine
+from argus.data.domains import (
+    AVAILABLE_TIME, ED_STAY_ID, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, SOURCE_TABLE, STAY_ID,
+)
+from argus.data.encounters import select_admission_ed
 from conftest import SCHEDULED_TIMES
 
 STORE_ENV = "ARGUS_STORE_DIR"
@@ -148,6 +151,38 @@ def test_current_past_split(sample):
             episode = (early[HADM_ID] == hadm_id) | (early[HADM_ID].isna() & (early[EVENT_TIME] >= edregtime))
             assert episode.all(), (snapshot.subject_id, domain)
             assert (snapshot.past.get(domain)[EVENT_TIME] < admittime).all(), (snapshot.subject_id, domain)
+
+
+def test_ed_current_rows_belong_to_qualifying_encounter(sample):
+    """protects=spec_ed acceptance 13, 18, 38 on real data: current ED rows only from the qualifying encounter,
+    no ED diagnosis anywhere, ICU stay_id null on ED rows; fails_when=an unrelated or retrospective ED row leaks;
+    no_claim=clinical relevance of the selected encounter."""
+    linked = 0
+    for snapshot in sample.snapshots:
+        assert snapshot.ed_module is EdModule.COMPLETE
+        ed_stay_id = snapshot.current_encounter.ed_stay_id
+        linked += ed_stay_id is not None
+        current = snapshot.current.get(Domain.ED_CONTEXT)
+        assert (current[ED_STAY_ID] == ed_stay_id).all(), snapshot.subject_id
+        for record in (snapshot.current, snapshot.past):
+            frame = record.get(Domain.ED_CONTEXT)
+            assert "diagnosis" not in set(frame[SOURCE_TABLE]), snapshot.subject_id
+            assert frame[STAY_ID].isna().all(), snapshot.subject_id
+    print(f"\nED-linked snapshots: {linked}/{len(sample.snapshots)}")
+
+
+def test_d1_and_d6_linkage_agree(sample, store_dir):
+    """protects=spec_ed acceptance 33: snapshot ED encounter == shared helper on raw store rows (what D6 calls);
+    fails_when=D1 applies its own heuristic or a different ICU intime;
+    no_claim=D6 stay selection itself."""
+    for snapshot in sample.snapshots:
+        encounter = snapshot.current_encounter
+        edstays = duckdb.sql(
+            f"SELECT subject_id, hadm_id, stay_id, intime, outtime FROM '{store_dir}/ed/edstays.parquet' "
+            f"WHERE subject_id = {int(snapshot.subject_id)}"
+        ).df()
+        expected = select_admission_ed(edstays, snapshot.subject_id, encounter.hadm_id, pd.Timestamp(encounter.icu_intime))
+        assert encounter.ed_stay_id == (None if expected is None else expected.ed_stay_id), snapshot.subject_id
 
 
 def test_latency_p95(sample):
