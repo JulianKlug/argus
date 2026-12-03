@@ -542,7 +542,7 @@ def test_recent_evidence_omissions_per_domain():
     assert re.search(r"\((Outputs \d+, )?Charted observations \d+\)\.$", line)
 
 
-LATE_RESULTS_ONE_LAB = 1450  # chars total leaving recent evidence room for one lab line
+LATE_RESULTS_ONE_LAB = 1498  # chars total leaving recent evidence room for one lab line (+48: ED header line)
 
 
 def _late_results():

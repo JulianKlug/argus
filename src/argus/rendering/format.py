@@ -9,9 +9,10 @@ Every string goes through escape.py; every time through timefmt.py.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import Enum
 
 import numpy as np
 import pandas as pd
@@ -322,3 +323,140 @@ def note(row: Mapping, ref: str, at: datetime, body: str, kept: list[str] | None
     if kept is not None:
         head += f", {SHORTENED} (kept: {FIELD_SEPARATOR.join(kept)})"
     return Lines(head, tuple(escape.block(body)) if body.strip() else ())
+
+
+# ── MIMIC-IV-ED (docs/spec_ed.md) ─────────────────────────────────────────
+#
+#   header    [E..] ED arrival T-1d 00:40; departure T-1d 04:20; arrival by AMBULANCE.
+#             [E..] Triage (time approximated by ED arrival) T-1d 00:40: chief complaint: Dyspnea; acuity 2 (ESI 1-5);
+#                   HR 112 bpm; RR 28/min; SpO2 91%; BP 98/65 mmHg; temperature 99.1 °F; pain 7.
+#   evidence  [E..] T-1d 00:50 ED vital signs: HR 83 bpm; RR 24/min; rhythm Sinus Tachycardia
+#             [E..] [E..] T-1d 00:30 Medication history (...): lisinopril; classes: ACE Inhibitors; Antihypertensives
+
+ED_MODULE_NOT_AVAILABLE = "ED MODULE NOT AVAILABLE"
+NO_LINKED_ED_ENCOUNTER = "NO LINKED ED ENCOUNTER"
+TRIAGE_NOT_RECORDED = "TRIAGE NOT RECORDED"
+CHIEF_COMPLAINT_NOT_RECORDED = "CHIEF COMPLAINT NOT RECORDED"
+ACUITY_NOT_RECORDED = "ACUITY NOT RECORDED"
+ED_CONTEXT_TITLE = "ED admission context"
+TRIAGE_TIME_NOTE = "time approximated by ED arrival"
+ED_VITALS_TITLE = "ED vital signs"
+MEDICATION_HISTORY_TITLE = "Medication history (reconciliation; not proof of intake or administration)"
+DISPENSATION_TITLE = "Dispensed (Pyxis; not proof of administration)"
+ACUITY_SCALE = "(ESI 1-5)"
+STATEMENT_SEPARATOR = "; "
+
+
+class Missing(Enum):
+    """ED observations absent from a row: shown as NOT RECORDED (header) or left out (recent evidence)."""
+
+    MARK = "mark"
+    SKIP = "skip"
+
+
+@dataclass(frozen=True)
+class _Observation:
+    """One ED observation; `unit` is the documented source unit, never converted (temperature may be °C in error)."""
+
+    name: str
+    columns: tuple[str, ...]
+    unit: str
+
+
+_SPO2 = _Observation("SpO2", ("o2sat",), "%")
+_BP = _Observation("BP", ("sbp", "dbp"), " mmHg")
+ED_OBSERVATIONS = (
+    _Observation("HR", ("heartrate",), " bpm"),
+    _Observation("RR", ("resprate",), "/min"),
+    _SPO2,
+    _BP,
+    _Observation("temperature", ("temperature",), " °F"),
+    _Observation("pain", ("pain",), ""),
+)
+# Blood pressure with one value missing: each part on its own.
+_BP_PARTS = (_Observation("SBP", ("sbp",), " mmHg"), _Observation("DBP", ("dbp",), " mmHg"))
+
+
+def _ed_value(value) -> str:
+    """Number in the recorded unit, or untrusted text (pain '7-8', rhythm) on one statement line."""
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        return number(value)
+    return escape.statement(str(value))
+
+
+def ed_observations(row: Mapping, missing: Missing) -> list[str]:
+    """e.g. ['HR 112 bpm', 'BP 98/65 mmHg', 'temperature NOT RECORDED']; values as recorded, units as documented."""
+    rendered = []
+    for observation in ED_OBSERVATIONS:
+        parts = (observation,)
+        if observation is _BP and sum(present(row.get(c)) for c in _BP.columns) == 1:
+            parts = _BP_PARTS
+
+        for part in parts:
+            values = [row.get(c) for c in part.columns]
+            if all(present(v) for v in values):
+                rendered.append(f"{part.name} {'/'.join(_ed_value(v) for v in values)}{part.unit}")
+                continue
+            if missing is Missing.MARK:
+                rendered.append(f"{part.name} {NOT_RECORDED}")
+    return rendered
+
+
+def _refs(ref_ids: Sequence[str]) -> str:
+    return " ".join(f"[{r}]" for r in ref_ids)
+
+
+def ed_stay(row: Mapping, ref: str, at: datetime) -> str:
+    """Encounter statement; departure null before departure (D1 redaction) -> NOT RECORDED."""
+    departure = timefmt.relative(row["outtime"], at) if present(row.get("outtime")) else NOT_RECORDED
+    transport = escape.statement(str(row["arrival_transport"])) if present(row.get("arrival_transport")) else NOT_RECORDED
+    return (
+        f"[{ref}] ED arrival {timefmt.relative(row[EVENT_TIME], at)}; departure {departure}; "
+        f"arrival by {transport}."
+    )
+
+
+def triage(row: Mapping, ref: str, at: datetime) -> str:
+    """One referenced statement: chief complaint, acuity and initial observations share the triage row."""
+    complaint = row.get("chiefcomplaint")
+    complaint = f"chief complaint: {escape.statement(str(complaint))}" if present(complaint) else CHIEF_COMPLAINT_NOT_RECORDED
+    acuity = f"acuity {number(row['acuity'])} {ACUITY_SCALE}" if present(row.get("acuity")) else ACUITY_NOT_RECORDED
+    parts = [complaint, acuity, *ed_observations(row, Missing.MARK)]
+    return f"[{ref}] Triage ({TRIAGE_TIME_NOTE}) {timefmt.relative(row[EVENT_TIME], at)}: {STATEMENT_SEPARATOR.join(parts)}."
+
+
+def ed_vitals(row: Mapping, ref: str, at: datetime) -> str:
+    parts = ed_observations(row, Missing.SKIP)
+    if present(row.get("rhythm")):
+        parts.append(f"rhythm {escape.statement(str(row['rhythm']))}")
+    body = STATEMENT_SEPARATOR.join(parts) if parts else NOT_RECORDED
+    return f"[{ref}] {timefmt.relative(row[EVENT_TIME], at)} {ED_VITALS_TITLE}: {body}"
+
+
+def _name(row: Mapping) -> str:
+    return escape.statement(str(row["name"])) if present(row.get("name")) else NOT_RECORDED
+
+
+def medication_history(rows: Sequence[Mapping], ref_ids: Sequence[str], at: datetime) -> str:
+    """One reconciled medication; its therapeutic classes (one row each) listed once, in etc_rn order."""
+    ordered = sorted(rows, key=lambda r: r["etc_rn"] if present(r.get("etc_rn")) else 0)
+    classes = list(dict.fromkeys(
+        escape.statement(str(r["etcdescription"])) for r in ordered if present(r.get("etcdescription"))
+    ))
+    text = f"{_refs(ref_ids)} {timefmt.relative(rows[0][EVENT_TIME], at)} {MEDICATION_HISTORY_TITLE}: {_name(rows[0])}"
+    return text + (f"; classes: {STATEMENT_SEPARATOR.join(classes)}" if classes else "")
+
+
+def medication_entry(rows: Sequence[Mapping], ref_ids: Sequence[str]) -> str:
+    """Header line of one reconciled medication, e.g. '[E1] [E2] lisinopril (ACE Inhibitors; Antihypertensives)'."""
+    ordered = sorted(rows, key=lambda r: r["etc_rn"] if present(r.get("etc_rn")) else 0)
+    classes = list(dict.fromkeys(
+        escape.statement(str(r["etcdescription"])) for r in ordered if present(r.get("etcdescription"))
+    ))
+    suffix = f" ({STATEMENT_SEPARATOR.join(classes)})" if classes else ""
+    return f"{_refs(ref_ids)} {_name(rows[0])}{suffix}"
+
+
+def dispensation(rows: Sequence[Mapping], ref_ids: Sequence[str], at: datetime) -> str:
+    """One dispensation; its GSN rows (gsn_rn) are codings of the same item, not repeated events."""
+    return f"{_refs(ref_ids)} {timefmt.relative(rows[0][EVENT_TIME], at)} {DISPENSATION_TITLE}: {_name(rows[0])}"

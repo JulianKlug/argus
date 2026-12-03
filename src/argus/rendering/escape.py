@@ -40,6 +40,21 @@ def block(text: str) -> list[str]:
     return [f"{BLOCK_PREFIX}{line}".rstrip() for line in clean(text).split("\n")]
 
 
+# One-line statements (ED chief complaint, medication name, pain, rhythm): no line break, no bracket, no role token.
+STATEMENT_LINE_BREAK = " / "
+_REFERENCE_BRACKETS = str.maketrans({"[": "(", "]": ")"})
+_ROLE_DELIMITERS = (("<|", "< |"), ("|>", "| >"))
+
+
+def statement(text: str) -> str:
+    """Untrusted text kept inside one referenced statement, e.g. 'Dyspnea\\n=== X ===\\n[E1] <|im_start|>'
+    -> 'Dyspnea / = = = X = = = / (E1) < |im_start| >': cannot open a line, a section, a reference or a role."""
+    text = clean(text).replace("\n", STATEMENT_LINE_BREAK).translate(_REFERENCE_BRACKETS)
+    for delimiter, defused in _ROLE_DELIMITERS:
+        text = text.replace(delimiter, defused)
+    return inline(text)
+
+
 def split(text: str) -> tuple[str, list[str]]:
     """(inline text, block lines): single-line text stays inline, multi-line text becomes a block."""
     cleaned = clean(text)

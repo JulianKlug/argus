@@ -1,13 +1,16 @@
 # Window rendering to prompt text (docs/spec_rendering.md). No clinical data, credentials or prompts.
 # Budgets: docs/rendering_budget.md. Any change alters config_digest: a separate experimental condition.
 
-format_version = 1
+format_version = 2
 
 # Backend IDs from config/llm.toml whose tokenizers constrain rendering. Fixed set: one text per window.
 tokenizers = ["qwen27", "mistral24", "medgemma27"]
 
 # minimal: age, sex. full: adds race, language, insurance, marital status (separate condition).
 demographics = "minimal"
+
+# ED medication reconciliation (spec_ed.md). header: every window, mandatory. recent_evidence: 24 h lookback (A7 arm).
+ed_medication_history = "header"
 
 [budget]                 # tokens, strictest configured tokenizer
 total = 16000
@@ -35,6 +38,7 @@ recent_domain_priority = [
     "charted_observations",
     "encounters",
     "outpatient_measurements",
+    "ed_context",  # D10: ED vitals, medication history, dispensing; after the ICU-era clinical domains
 ]
 
 # Shortened note: first present section of this list, then the others present, in this order, while they fit.

@@ -11,9 +11,9 @@ import pandas as pd
 
 from argus.data import (
     ClinicalRecord, CurrentEncounter, DecisionAction, DecisionCategory, DecisionWindow, Demographics, Domain,
-    PatientSnapshot,
+    EdModule, PatientSnapshot,
 )
-from argus.data.domains import COMMON_COLUMNS, DECISION_COLUMNS
+from argus.data.domains import COMMON_COLUMNS, DECISION_COLUMNS, ED_STAY_ID
 from argus.rendering.config import DEFAULT_CONFIG, RenderingConfig, parse_config
 
 AT = pd.Timestamp("2180-03-14 12:00")
@@ -35,6 +35,7 @@ _DOMAIN_COLUMNS = {
     Domain.LABS: ("itemid", "value", "valuenum", "valueuom"),
     Domain.NOTES: ("text",),
     Domain.ENCOUNTERS: ("admittime", "dischtime"),
+    Domain.ED_CONTEXT: (ED_STAY_ID,),
 }
 
 COUNTERS = {
@@ -77,6 +78,8 @@ def make_window(
     past: dict[Domain, list[dict]] | None = None,
     decisions: dict[DecisionCategory, list[dict]] | None = None,
     race: str | None = "RACE-SENTINEL",
+    ed_module: EdModule = EdModule.NOT_INSTALLED,
+    ed_stay_id: int | None = None,
 ) -> DecisionWindow:
     current, past, decisions = current or {}, past or {}, decisions or {}
 
@@ -93,10 +96,11 @@ def make_window(
         current_encounter=CurrentEncounter(
             hadm_id=CURRENT_HADM, admittime=ADMITTED.to_pydatetime(), admission_type="EW EMER.",
             admission_location="EMERGENCY ROOM", edregtime=None, stay_id=STAY, icu_intime=ICU_IN.to_pydatetime(),
-            first_careunit="Medical Intensive Care Unit (MICU)",
+            first_careunit="Medical Intensive Care Unit (MICU)", ed_stay_id=ed_stay_id,
         ),
         current=record(current),
         past=record(past),
+        ed_module=ed_module,
     )
     frames = {c: frame(decisions.get(c, []), DECISION_COLUMNS) for c in DecisionCategory}
     return DecisionWindow(snapshot=snapshot, start=START.to_pydatetime(), _frames=frames)
