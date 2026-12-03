@@ -9,10 +9,11 @@ import duckdb
 import pytest
 
 import build_store
-from conftest import COLUMNS, FixtureData, fixture_data, write_source
+from conftest import COLUMNS, NON_ED_MODULES, FixtureData, fixture_data, write_source
 
 SCRIPT = Path(build_store.__file__)
-TABLE_COUNT = 35
+TABLE_COUNT = 41
+NON_ED_TABLE_COUNT = 35
 
 
 def _run(source: Path, dest: Path, *extra: str) -> subprocess.CompletedProcess:
@@ -123,3 +124,51 @@ def test_free_text_tables_use_small_row_groups(tmp_path):
 
     assert max(size for _, size in sizes) <= build_store.FREE_TEXT_ROW_GROUP_SIZE
     assert sum(size for _, size in sizes) == rows
+
+
+def test_store_without_ed_module_builds(tmp_path):
+    """protects=spec D10 compatibility: a MIMIC-IV source without ed/ still yields the 35-table store;
+    fails_when=the ED module becomes mandatory for D1-D5 infrastructure;
+    no_claim=store-level module detection (tests/data/test_ed.py)."""
+    write_source(tmp_path / "source", fixture_data(), NON_ED_MODULES)
+
+    manifest = build_store.build(tmp_path / "source", tmp_path / "store", [])
+
+    assert len(manifest) == NON_ED_TABLE_COUNT
+    assert not any(key.startswith("ed/") for key in manifest)
+
+
+def test_partial_ed_module_aborts(source, tmp_path):
+    """protects=spec D10 acceptance 4: an ED installation missing a table is never converted;
+    fails_when=build succeeds with fewer than six ED tables;
+    no_claim=detection of a table present but truncated (checksum test)."""
+    (source / "ed/pyxis.csv.gz").unlink()
+
+    result = _run(source, tmp_path / "store")
+
+    assert result.returncode == build_store.EXIT_INCOMPLETE_ED_MODULE
+    assert "pyxis" in result.stderr
+    assert not list((tmp_path / "store").rglob("*.parquet"))
+
+
+def test_ed_types(source, tmp_path):
+    """protects=spec D10 acceptance 6: identifiers integer, vitals numeric, codes keep leading zeros, pain text;
+    fails_when=the CSV sniffer types a code as integer ("000387" -> 387) or pain as a number;
+    no_claim=values outside the fixture (real build is checked by the real_data tests)."""
+    build_store.build(source, tmp_path / "store", [])
+
+    def types(table: str) -> dict[str, str]:
+        described = duckdb.sql(f"DESCRIBE SELECT * FROM '{tmp_path}/store/ed/{table}.parquet'").fetchall()
+        return {name: column_type for name, column_type, *_ in described}
+
+    edstays, triage, vitals = types("edstays"), types("triage"), types("vitalsign")
+    medrecon, pyxis, diagnosis = types("medrecon"), types("pyxis"), types("diagnosis")
+    assert edstays["stay_id"] == edstays["hadm_id"] == "BIGINT"
+    assert edstays["intime"] == edstays["outtime"] == vitals["charttime"] == "TIMESTAMP"
+    assert triage["acuity"] == triage["sbp"] == vitals["heartrate"] == "DOUBLE"
+    assert triage["pain"] == vitals["pain"] == triage["chiefcomplaint"] == "VARCHAR"
+    assert medrecon["etc_rn"] == pyxis["med_rn"] == pyxis["gsn_rn"] == diagnosis["icd_version"] == "BIGINT"
+    assert medrecon["gsn"] == medrecon["ndc"] == medrecon["etccode"] == diagnosis["icd_code"] == "VARCHAR"
+
+    codes = duckdb.sql(f"SELECT DISTINCT gsn FROM '{tmp_path}/store/ed/medrecon.parquet'").fetchall()
+    assert ("000387",) in codes
