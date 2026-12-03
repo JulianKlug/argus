@@ -124,6 +124,8 @@ Link ED records through the ED stay identifier. ED and ICU stay identifiers belo
 
 Where multiple ED encounters satisfy the criteria, select the encounter with the latest departure time before or at ICU admission. Resolve ties by ascending ED stay identifier. This rule is shared with D10 (`spec_ed.md`); D6 calls it and does not reimplement it.
 
+Shared implementation: `argus.data.encounters.select_admission_ed` (linkage, `ED_ICU_OVERLAP_TOLERANCE` = 0, fixed 2026-12-03) and `is_usable_chief_complaint` (placeholders `___`, `unknown`, `unk`, `n/a`, `?`; values made only of `-` or `.`). Coverage and the audit behind both values: `docs/ed_coverage.md`. Exposure files of D5 and D10 share one format, read by `argus.exposure.read_exposure`.
+
 A usable chief complaint is a non-null, non-blank value that is not an explicitly defined missing-information placeholder. Placeholder rules are fixed before sampling.
 
 No LLM-based assessment of chief complaint quality is performed. Cases are not selected according to the specificity, complexity or clinical content of the complaint.

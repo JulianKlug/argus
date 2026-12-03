@@ -19,7 +19,9 @@ DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "config" / "rendering.tom
 # Tables a core variable may come from: both carry itemid, valuenum and valueuom.
 CORE_TABLES = frozenset({Table.CHARTEVENTS.source_name, Table.LABEVENTS.source_name})
 
-_TOP_KEYS = {"format_version", "tokenizers", "demographics", "budget", "selection", "core_variables"}
+_TOP_KEYS = {
+    "format_version", "tokenizers", "demographics", "ed_medication_history", "budget", "selection", "core_variables",
+}
 _BUDGET_KEYS = {"total", "current_state", "trends", "notes", "past_admissions"}
 _SELECTION_KEYS = {
     "recent_lookback_hours", "trend_lookback_hours", "trend_min_points", "past_dx_per_admission",
@@ -31,6 +33,13 @@ _CORE_KEYS = {"table", "itemid", "itemids", "label"}
 class Demographics(Enum):
     MINIMAL = "minimal"  # age, sex
     FULL = "full"  # + race, language, insurance, marital status
+
+
+class MedicationHistoryPlacement(Enum):
+    """ED medication reconciliation (spec_ed.md): home medications stay relevant for the whole stay."""
+
+    HEADER = "header"  # every window, mandatory (primary condition)
+    RECENT_EVIDENCE = "recent_evidence"  # 24 h lookback, budgeted (A7 arm)
 
 
 @dataclass(frozen=True)
@@ -56,6 +65,7 @@ class RenderingConfig:
     format_version: int
     tokenizers: tuple[str, ...]
     demographics: Demographics
+    ed_medication_history: MedicationHistoryPlacement
     budget: Budget
     recent_lookback: timedelta
     trend_lookback: timedelta
@@ -100,6 +110,9 @@ def parse_config(raw: dict, backends: frozenset[str]) -> RenderingConfig:
         format_version=_positive(raw.get("format_version"), "format_version"),
         tokenizers=_tokenizers(raw.get("tokenizers"), backends),
         demographics=_enum(Demographics, raw.get("demographics"), "demographics"),
+        ed_medication_history=_enum(
+            MedicationHistoryPlacement, raw.get("ed_medication_history"), "ed_medication_history",
+        ),
         budget=budget,
         recent_lookback=timedelta(hours=_positive(selection.get("recent_lookback_hours"), "recent_lookback_hours")),
         trend_lookback=timedelta(hours=_positive(selection.get("trend_lookback_hours"), "trend_lookback_hours")),

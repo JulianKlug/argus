@@ -6,7 +6,7 @@ import pytest
 import build_store
 from argus.data.availability import Timeline, _eod, _prorate
 from argus.data.domains import (
-    AVAILABLE_TIME, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, Table,
+    AVAILABLE_TIME, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, EdModule, Table,
 )
 from argus.data.errors import AmbiguousEncounterError, NotInIcuStayError
 from argus.data.store import DROPPED_COLUMNS
@@ -65,6 +65,10 @@ class _StubStore:
 
     def __init__(self, rows: dict[Table, list[dict]]) -> None:
         self._frames = {table: _frame(table, table_rows) for table, table_rows in rows.items()}
+
+    @property
+    def ed_module(self) -> EdModule:
+        return EdModule.NOT_INSTALLED  # ED rules tested over the fixture store (test_ed.py)
 
     def rows(self, table: Table, subject_id: int) -> pd.DataFrame:
         if table not in self._frames:

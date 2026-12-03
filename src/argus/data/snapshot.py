@@ -6,7 +6,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from argus.data.domains import DecisionCategory, Domain
+from argus.data.domains import DecisionCategory, Domain, EdModule
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,7 @@ class CurrentEncounter:
     stay_id: int
     icu_intime: datetime
     first_careunit: str
+    ed_stay_id: int | None = None  # qualifying ED encounter of this admission (spec_ed.md)
 
 
 @dataclass(frozen=True)
@@ -49,8 +50,11 @@ class PatientSnapshot:
     at: datetime
     demographics: Demographics
     current_encounter: CurrentEncounter
-    current: ClinicalRecord  # event_time >= current_encounter.admittime
-    past: ClinicalRecord  # event_time <  current_encounter.admittime
+    # Current episode (audit I3): event_time >= admittime, linked to the current hadm_id, or unlinked and at or
+    # after edregtime. Past: everything else visible.
+    current: ClinicalRecord
+    past: ClinicalRecord
+    ed_module: EdModule = EdModule.NOT_INSTALLED  # NOT_INSTALLED vs COMPLETE without a linked ED encounter
 
 
 @dataclass(frozen=True)

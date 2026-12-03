@@ -19,14 +19,14 @@ from datetime import datetime
 
 import pandas as pd
 
-from argus.data import DecisionCategory, DecisionWindow, Domain
+from argus.data import DecisionCategory, DecisionWindow, Domain, EdModule
 from argus.data.catalog import POE_KEY_SEPARATOR
 from argus.data.domains import (
-    ACTION, AVAILABLE_TIME, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, LABEL, ORDER_ROW, ORDER_TABLE, SOURCE_ROW, SOURCE_TABLE,
-    STAY_ID, DecisionAction,
+    ACTION, AVAILABLE_TIME, ED_STAY_ID, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, LABEL, ORDER_ROW, ORDER_TABLE,
+    SOURCE_ROW, SOURCE_TABLE, STAY_ID, DecisionAction,
 )
 from argus.rendering import escape, format, timefmt
-from argus.rendering.config import CoreVariable, Demographics, RenderingConfig
+from argus.rendering.config import CoreVariable, Demographics, MedicationHistoryPlacement, RenderingConfig
 from argus.rendering.errors import RenderingBudgetError, RenderingConfigError, RenderingError
 from argus.rendering.references import References
 from argus.rendering.select import Counters, Filled, Item, Ownership, count, drop, fill, fits
@@ -52,6 +52,7 @@ COVERAGE_NAMES = {
     Section.PAST_ADMISSIONS: "Past admissions",
 }
 DOMAIN_NAMES = {domain: domain.value.replace("_", " ").capitalize() for domain in Domain}
+DOMAIN_NAMES[Domain.ED_CONTEXT] = "ED records (historical, not current ICU measurements)"
 INDENT = "  "
 
 # Step 5 order: recent evidence first, then quota sections from the last one back.
@@ -77,6 +78,18 @@ _RESULT_TABLES = frozenset({"labevents", "microbiologyevents"})
 # Header: admission and ICU rows cited inline; services and care units listed in time order.
 _ICUSTAYS = "icustays"
 _HEADER_PATHS = (("services", "Services"), ("transfers", "Care units"))
+
+# ED admission context (spec_ed.md): encounter and triage rows owned by the header, every window.
+_EDSTAYS = "edstays"
+_TRIAGE = "triage"
+_VITALSIGN = "vitalsign"
+_MEDRECON = "medrecon"
+# Recent evidence: raw rows of one rendered item. Ontology rows of one medication (etc_rn) and GSN rows of one
+# dispensation (gsn_rn) are one entry, never repeated events; same-name dispensations stay apart (med_rn).
+_ED_GROUPS = {
+    "medrecon": (ED_STAY_ID, "charttime", "name", "gsn", "ndc"),
+    "pyxis": (ED_STAY_ID, "charttime", "med_rn"),
+}
 
 # Notes: past discharge summaries (only clinician-written history at T), current radiology, past radiology;
 # newest first in each.
@@ -305,6 +318,7 @@ class _Render:
             f"hospital day {timefmt.day_number(encounter.admittime, at)} ({timefmt.relative(encounter.admittime, at)})."
             f"{arrival}"
         )
+        lines += self._ed_context()
         lines.append(
             f"ICU{self._encounter_ref(_ICUSTAYS, STAY_ID, encounter.stay_id)}: {_text(encounter.first_careunit)}, "
             f"ICU day {timefmt.day_number(encounter.icu_intime, at)} ({timefmt.relative(encounter.icu_intime, at)})."
@@ -335,6 +349,54 @@ class _Render:
             entries.append(f"{_text(row.get(LABEL))} [{self._refs.record(source)}] {time}")
 
         return f"{name}: {'; '.join(entries) if entries else format.NOT_RECORDED}."
+
+    def _ed_context(self) -> list[str]:
+        """Admission context from the qualifying ED encounter, independent of the evidence lookback.
+        e.g. 'ED admission context:' + '[E..] ED arrival T-1d 00:40; ...' + '[E..] Triage (...): chief complaint: ...'."""
+        title = format.ED_CONTEXT_TITLE
+        if self._snapshot.ed_module is EdModule.NOT_INSTALLED:
+            return [f"{title}: {format.ED_MODULE_NOT_AVAILABLE}."]
+
+        ed_stay_id = self._snapshot.current_encounter.ed_stay_id
+        if ed_stay_id is None:
+            return [f"{title}: {format.NO_LINKED_ED_ENCOUNTER}."]
+
+        frame = self._frames.current[Domain.ED_CONTEXT]
+        frame = frame[(frame[ED_STAY_ID] == ed_stay_id).fillna(False).astype(bool)]
+        lines = [f"{title}:"]
+        for row in _records(frame[frame[SOURCE_TABLE] == _EDSTAYS]):
+            lines.append(format.ed_stay(row, self._header_ref(row), self._at))
+
+        triage = _records(frame[frame[SOURCE_TABLE] == _TRIAGE])
+        lines += [format.triage(row, self._header_ref(row), self._at) for row in triage]
+        if not triage:
+            lines.append(f"{format.TRIAGE_NOT_RECORDED}.")
+
+        if self._config.ed_medication_history is MedicationHistoryPlacement.HEADER:
+            lines += self._medication_history(_records(frame[frame[SOURCE_TABLE] == _MEDRECON]))
+        return lines
+
+    def _medication_history(self, rows: list[dict]) -> list[str]:
+        """Every visible reconciled medication, one line each, owned by the header (e.g. a held anticoagulant
+        stays visible for the whole stay). None visible -> NOT RECORDED, never 'no medications'."""
+        if not rows:
+            return [f"{format.MEDICATION_HISTORY_TITLE}: {format.NOT_RECORDED}."]
+
+        groups: dict[tuple, list[dict]] = defaultdict(list)
+        for row in rows:
+            groups[_ed_group_key(row)].append(row)
+
+        first_time = min(pd.Timestamp(r[EVENT_TIME]) for r in rows)
+        lines = [f"{format.MEDICATION_HISTORY_TITLE}, documented from {timefmt.relative(first_time, self._at)}:"]
+        for members in groups.values():
+            members.sort(key=lambda r: r[SOURCE_ROW])
+            lines.append(INDENT + format.medication_entry(members, [self._header_ref(r) for r in members]))
+        return lines
+
+    def _header_ref(self, row: Mapping) -> str:
+        source = _source(row)
+        self._owners.claim(source, Section.HEADER)
+        return self._refs.record(source)
 
     # ── 2. decisions ──────────────────────────────────────────────────────
 
@@ -469,6 +531,9 @@ class _Render:
             if domain is Domain.ORDERS:
                 rows = self._orders(rows)
             rows = [r for r in rows if self._owners.claim(_source(r), Section.RECENT_EVIDENCE)]
+            if domain is Domain.ED_CONTEXT:
+                candidates += self._ed_items(rank, rows)
+                continue
             candidates += self._with_details(rank, rows)
 
         candidates.sort(key=lambda c: c[0])
@@ -542,6 +607,34 @@ class _Render:
             display = (rank, time, row[SOURCE_TABLE], row[SOURCE_ROW])
             domain = self._config.recent_domain_priority[rank]
             result.append((selection, Item(("\n".join(lines),), display, domain)))
+        return result
+
+    def _ed_items(self, rank: int, rows: list[dict]) -> list[tuple[tuple, Item]]:
+        """(selection key, item) per ED vital sign, reconciled medication or dispensation; grouped items cite every
+        contributing row, e.g. '[E1] [E2] T-1d 00:30 Medication history (...): lisinopril; classes: A; B'."""
+        groups: dict[tuple, list[dict]] = defaultdict(list)
+        for row in rows:
+            groups[_ed_group_key(row)].append(row)
+
+        result = []
+        for members in groups.values():
+            members.sort(key=lambda r: r[SOURCE_ROW])
+            first = members[0]
+            ref_ids = [self._refs.record(_source(r)) for r in members]
+            if first[SOURCE_TABLE] == "medrecon":
+                text = format.medication_history(members, ref_ids, self._at)
+            elif first[SOURCE_TABLE] == "pyxis":
+                text = format.dispensation(members, ref_ids, self._at)
+            elif first[SOURCE_TABLE] == _VITALSIGN:
+                text = format.ed_vitals(first, ref_ids[0], self._at)
+            else:
+                text = format.record(first, ref_ids[0], self._at, self._config.documented_delay).all()[0]
+
+            time = pd.Timestamp(first[EVENT_TIME])
+            in_window = time > self._start
+            selection = (not in_window, rank, -time.value, first[SOURCE_TABLE], first[SOURCE_ROW])
+            display = (rank, time, first[SOURCE_TABLE], first[SOURCE_ROW])
+            result.append((selection, Item((text,), display, Domain.ED_CONTEXT)))
         return result
 
     # ── 6. notes ──────────────────────────────────────────────────────────
@@ -652,6 +745,14 @@ def _records(frame: pd.DataFrame) -> list[dict]:
 
 def _source(row: Mapping) -> SourceRow:
     return SourceRow(str(row[SOURCE_TABLE]), int(row[SOURCE_ROW]))
+
+
+def _ed_group_key(row: Mapping) -> tuple:
+    """Rows of one rendered ED item (_ED_GROUPS); any other ED row is its own item."""
+    columns = _ED_GROUPS.get(row[SOURCE_TABLE])
+    if columns is None:
+        return (row[SOURCE_TABLE], row[SOURCE_ROW])
+    return (row[SOURCE_TABLE], *(row[c] if format.present(row.get(c)) else None for c in columns))
 
 
 def _seq(row: Mapping) -> int:

@@ -3,6 +3,7 @@
 No time logic here; leak policy lives in availability.py.
 """
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,9 +11,12 @@ import duckdb
 import pandas as pd
 import pyarrow as pa
 
-from argus.data.domains import LABEL, Table
+from argus.data.domains import ED_TABLES, LABEL, EdModule, Table
+from argus.data.errors import IncompleteEdModuleError
 
 PARQUET_SUFFIX = ".parquet"
+MANIFEST_FILE = "manifest.json"
+ED_DIRECTORY = "ed"
 ROW_COLUMN = "_row"
 SUBJECT_COLUMN = "subject_id"
 
@@ -68,6 +72,10 @@ _LABELS: dict[Table, _DictionaryLabel | str] = {
     Table.ICUSTAYS: "first_careunit",
     Table.TRANSFERS: "careunit",
     Table.SERVICES: "curr_service",
+    Table.TRIAGE: "chiefcomplaint",
+    Table.MEDRECON: "name",
+    Table.PYXIS: "name",
+    Table.ED_DIAGNOSIS: "icd_title",
 }
 
 _DICTIONARIES = (Table.D_ITEMS, Table.D_LABITEMS, Table.D_ICD_DIAGNOSES, Table.D_ICD_PROCEDURES)
@@ -89,11 +97,48 @@ class MimicStore:
                 f"CREATE TABLE {dictionary.source_name} AS SELECT * FROM read_parquet('{self._path(dictionary)}')"
             )
 
+        self._ed_module = self._detect_ed_module()
+
+    @property
+    def ed_module(self) -> EdModule:
+        return self._ed_module
+
     def rows(self, table: Table, subject_id: int) -> pd.DataFrame:
         """All rows of `table` for one subject, ordered by source row, with `label`."""
+        if table in ED_TABLES and self._ed_module is EdModule.NOT_INSTALLED:
+            raise IncompleteEdModuleError(f"{table.value} requested but the ED module is not installed")
+
         sql = self._sql.get(table) or self._build_sql(table)
         arrow = self._con.sql(sql, params=[subject_id]).to_arrow_table()
         return arrow.to_pandas(types_mapper=_PANDAS_TYPES.get)
+
+    def _detect_ed_module(self) -> EdModule:
+        """Once per store: all six ED tables valid, or none present; anything between raises.
+
+        e.g. manifest lists ed/pyxis but ed/pyxis.parquet is missing -> IncompleteEdModuleError.
+        """
+        manifest_path = self._dir / MANIFEST_FILE
+        manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+        entries = {key for key in manifest if key.startswith(f"{ED_DIRECTORY}/")}
+        if not entries and not (self._dir / ED_DIRECTORY).exists():
+            return EdModule.NOT_INSTALLED
+
+        expected = {table.value for table in ED_TABLES}
+        if entries != expected:
+            raise IncompleteEdModuleError(f"ED manifest entries {sorted(entries)}, expected {sorted(expected)}")
+
+        for table in ED_TABLES:
+            path = self._path(table)
+            if not path.exists():
+                raise IncompleteEdModuleError(f"{path} missing")
+
+            rows = self._con.execute(
+                f"SELECT sum(row_group_num_rows) FROM (SELECT DISTINCT row_group_id, row_group_num_rows "
+                f"FROM parquet_metadata('{path}'))"
+            ).fetchone()[0] or 0
+            if rows != manifest[table.value]["parquet_rows"]:
+                raise IncompleteEdModuleError(f"{table.value}: {rows} Parquet rows, manifest {manifest[table.value]}")
+        return EdModule.COMPLETE
 
     def _path(self, table: Table) -> Path:
         return self._dir / f"{table.value}{PARQUET_SUFFIX}"

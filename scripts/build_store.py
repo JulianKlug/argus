@@ -20,8 +20,12 @@ from pathlib import Path
 
 import duckdb
 
-MODULES = ("hosp", "icu", "note")
+MODULES = ("hosp", "icu", "note", "ed")
 CSV_SUFFIX = ".csv.gz"
+
+# MIMIC-IV-ED is optional, but all-or-nothing: a partial module would pass for "no ED record" downstream.
+ED_MODULE = "ed"
+ED_TABLES = ("edstays", "triage", "vitalsign", "medrecon", "pyxis", "diagnosis")
 CHECKSUM_FILE = "SHA256SUMS.txt"
 MANIFEST_FILE = "manifest.json"
 ROW_COLUMN = "_row"
@@ -33,6 +37,7 @@ UNSORTED_SUFFIX = ".unsorted.parquet"
 
 EXIT_CHECKSUM_MISMATCH = 1
 EXIT_ROW_COUNT_MISMATCH = 2
+EXIT_INCOMPLETE_ED_MODULE = 3
 
 # Clinical and audit times; date-only columns are typed TIMESTAMP too (midnight).
 TIMESTAMP_COLUMNS = frozenset({
@@ -70,10 +75,26 @@ BIGINT_COLUMNS = frozenset({
     "hospital_expire_flag", "note_seq", "field_ordinal",
 })
 
+# ED types are explicit per table (spec D10 source typing), so the generic maps and hospital tables stay as they are.
+# Vitals numeric; pain is free text (e.g. "7-8", "unable"); codes keep leading zeros (e.g. etccode "00005970").
+_ED_VITALS = {c: "DOUBLE" for c in ("temperature", "heartrate", "resprate", "o2sat", "sbp", "dbp")}
+_ED_STAY = {"subject_id": "BIGINT", "stay_id": "BIGINT"}
+
 # Per-table exceptions to the generic maps above.
 TABLE_TYPES = {
     "icu/procedureevents": {"value": "DOUBLE"},
     "icu/outputevents": {"value": "DOUBLE"},
+    "ed/edstays": {**_ED_STAY, "hadm_id": "BIGINT", "arrival_transport": "VARCHAR", "disposition": "VARCHAR"},
+    "ed/triage": {**_ED_STAY, **_ED_VITALS, "acuity": "DOUBLE", "pain": "VARCHAR", "chiefcomplaint": "VARCHAR"},
+    "ed/vitalsign": {**_ED_STAY, **_ED_VITALS, "rhythm": "VARCHAR", "pain": "VARCHAR"},
+    "ed/medrecon": {
+        **_ED_STAY, "name": "VARCHAR", "gsn": "VARCHAR", "ndc": "VARCHAR", "etc_rn": "BIGINT",
+        "etccode": "VARCHAR", "etcdescription": "VARCHAR",
+    },
+    "ed/pyxis": {**_ED_STAY, "med_rn": "BIGINT", "name": "VARCHAR", "gsn_rn": "BIGINT", "gsn": "VARCHAR"},
+    "ed/diagnosis": {
+        **_ED_STAY, "seq_num": "BIGINT", "icd_code": "VARCHAR", "icd_version": "BIGINT", "icd_title": "VARCHAR",
+    },
 }
 
 # Note text averages 1-10 kB: default 122,880-row groups make one subject's read
@@ -107,6 +128,20 @@ def _source_files(source: Path) -> list[Path]:
     for module in MODULES:
         files.extend(sorted((source / module).glob(f"*{CSV_SUFFIX}")))
     return files
+
+
+def _check_ed_module(source: Path) -> None:
+    """No ed/ directory: 35-table build. ed/ present: all six tables, else exit before any conversion."""
+    ed_dir = source / ED_MODULE
+    if not ed_dir.exists():
+        return
+
+    present = {p.name.removesuffix(CSV_SUFFIX) for p in ed_dir.glob(f"*{CSV_SUFFIX}")}
+    missing = sorted(set(ED_TABLES) - present)
+    unexpected = sorted(present - set(ED_TABLES))
+    if missing or unexpected:
+        print(f"incomplete ED module: missing {missing}, unexpected {unexpected}", file=sys.stderr)
+        sys.exit(EXIT_INCOMPLETE_ED_MODULE)
 
 
 def _table_key(source: Path, csv_path: Path) -> str:
@@ -220,6 +255,7 @@ def build(source: Path, dest: Path, checksum_files: list[Path]) -> dict:
 
     `checksum_files` extend `<source>/SHA256SUMS.txt`, e.g. MIMIC-IV-Note's own sums.
     """
+    _check_ed_module(source)
     files = _source_files(source)
     digests = _verify_checksums(source, files, checksum_files)
 

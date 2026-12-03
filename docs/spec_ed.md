@@ -31,7 +31,7 @@ D10 must be completed before the definitive D6 cohort draw.
 
 ### Roadmap exit criterion
 
-> All six MIMIC-IV-ED tables integrated into the store; linkage and temporal consistency with MIMIC-IV verified; ED admission context available through D1 and rendered by D5; ED availability and leak tests green; admission-context coverage measured for D6; retrospectively coded ED diagnoses and current-admission discharge-summary extraction excluded from the primary leak-free condition.
+> Six ED tables integrated; 41 tables in store; cross-version linkage verified; D1 ED visibility and current-admission assignment tested; D5 header includes chief complaint, acuity and initial observations; ED coverage measured for D6; token and latency budgets verified; development-exposure exclusions exported. Retrospectively coded ED diagnoses and current-discharge-summary admission extraction permitted only as exploratory A7 conditions, never in the primary leak-free study.
 
 ## Design
 
@@ -214,7 +214,19 @@ The store must distinguish:
 
 An absent ED module is not equivalent to a patient having no ED record.
 
-D6 and the primary V2 study require a complete, verified ED module.
+`MimicStore` determines the module state once, at construction, from the manifest and the six Parquet files:
+
+```python
+class EdModule(Enum):
+    COMPLETE = "complete"
+    NOT_INSTALLED = "not_installed"  # no ed/ entry in manifest, no ed/ directory
+```
+
+An incomplete or invalid module (some ED tables missing, or manifest and Parquet row counts disagreeing) raises at construction. It is never served as partial data.
+
+With `NOT_INSTALLED`, the store never reads ED Parquet files. `Timeline.visible()` returns an empty frame with the common columns and `ed_stay_id` for every ED table, so `Domain.ED_CONTEXT` always exists in both periods.
+
+D6 and the primary V2 study require `EdModule.COMPLETE`.
 
 ## Encounter linkage
 
@@ -241,6 +253,18 @@ The five ED child tables inherit `hadm_id` from their parent `edstays` record.
 
 Join using `(subject_id, ed_stay_id)`. A matching ED stay identifier alone is insufficient if patient identifiers disagree.
 
+Normalisation (`stay_id` → `ed_stay_id`) and `hadm_id` inheritance happen in `availability.py` before the common columns are attached, so the ICU `stay_id` column of every ED row is null.
+
+Child tables do not reuse `_inherit()`, which copies the parent's times:
+
+| Child table | `hadm_id` | Event and available time |
+|---|---|---|
+| `triage` | Parent | Parent `intime` |
+| `vitalsign`, `medrecon`, `pyxis` | Parent | Own `charttime` |
+| `diagnosis` | Parent | Never visible in the primary condition |
+
+A child row whose parent is missing or belongs to another subject is dropped.
+
 ### Current-admission ED encounter
 
 The ED encounter associated with the current ICU admission must satisfy:
@@ -249,8 +273,11 @@ The ED encounter associated with the current ICU admission must satisfy:
 - Same `hadm_id`.
 - Valid ED arrival and departure timestamps.
 - ED arrival before departure.
-- ED departure before or at ICU admission.
-- ED arrival before or at the snapshot cutoff.
+- ED departure at or before ICU admission plus `ED_ICU_OVERLAP_TOLERANCE`.
+
+Administrative ED departure times can trail ICU admission by minutes. `ED_ICU_OVERLAP_TOLERANCE` is a named constant fixed from the compatibility audit (implementation step 3) before linkage is implemented, recorded in `docs/ed_coverage.md`, and never changed after the D6 draw. Until then, its value is 0.
+
+No snapshot cutoff criterion is needed: `at >= icu_intime`, so a qualifying encounter has always started by `at`. Its departure can follow `at` only within the tolerance; departure fields are then redacted (see Temporal availability).
 
 Where multiple encounters qualify, select the one with the latest ED departure time.
 
@@ -322,6 +349,21 @@ class CurrentEncounter:
 
 This field identifies a qualifying, visible ED encounter associated with the current ICU admission.
 
+`ed_stay_id = None` alone cannot distinguish a missing module from a missing encounter. The snapshot therefore also carries the module state:
+
+```python
+@dataclass(frozen=True)
+class PatientSnapshot:
+    # Existing fields unchanged
+    ed_module: EdModule = EdModule.NOT_INSTALLED
+```
+
+| `ed_module` | `ed_stay_id` | Meaning |
+|---|---|---|
+| `NOT_INSTALLED` | `None` | No ED data in store |
+| `COMPLETE` | `None` | No qualifying ED encounter |
+| `COMPLETE` | set | Qualifying ED encounter |
+
 Clinical information remains in the domain frames rather than being duplicated into the encounter object.
 
 No separate public ED data access interface is required.
@@ -334,22 +376,27 @@ D1 currently classifies records as current if:
 
 This is insufficient for ED records because the ED stay may begin before formal hospital admission.
 
-Amend the assignment rule for ED records:
+`Timeline.split()` already implements the required rule (audit I3): a record is current if `event_time >= admittime`, its `hadm_id` is the current admission, or `hadm_id` is null and `event_time >= edregtime`. Once ED child rows inherit `hadm_id` from `edstays`, current-admission ED records preceding `admittime` are current without changing `split()`.
+
+`split()` stays unchanged. ED records are filtered before it, in the ED availability rules (`extra_keep`):
 
 | Condition | Assignment |
 |---|---|
-| ED record belongs to the current qualifying hospital admission | Current |
-| ED record belongs to a previous hospital admission | Past |
-| Unlinked ED encounter completed before the current admission | Past |
-| Inconsistent or unresolved encounter | Excluded from agent-facing records |
+| ED encounter is the qualifying encounter of the current admission | Current (via `hadm_id`) |
+| ED encounter linked to the current `hadm_id` but not qualifying (e.g. invalid chronology) | Excluded, counted in the integration report |
+| Other ED encounter linked to the current `hadm_id` when another one qualifies | Excluded, counted in the integration report |
+| ED encounter linked to a previous hospital admission | Past (via `split()`) |
+| Unlinked ED encounter with departure before the current `edregtime` | Past (via `split()`) |
+| Unlinked ED encounter overlapping or following the current `edregtime` | Excluded: `split()` would otherwise mark it current |
+| Inconsistent identifiers or missing parent | Excluded |
 
-For non-ED records, D1 splits on the current episode (audit I3): current if `event_time >= admittime`, `hadm_id` is the current admission, or `hadm_id` is null and `event_time >= edregtime`. Hospital labs, cultures, orders and radiology charted in the ED before `admittime` are then current; 97% of ED admissions with an ICU stay have such labs, mostly without `hadm_id`.
+Exclusion before `split()` means no ED row reaches the current period unless it belongs to `CurrentEncounter.ed_stay_id`.
 
 The assigned period does not change `event_time` or `available_time`.
 
 For example, a chief complaint recorded on ED arrival 4 h before hospital admission belongs to the current admission's ED context, not to clinical history.
 
-Update the D1 current/past acceptance tests to cover this explicit exception.
+Add D1 current/past acceptance tests for each row of the table above.
 
 ## Temporal availability
 
@@ -383,7 +430,10 @@ Before ED departure:
 - `outtime` is null.
 - `disposition` is null.
 - The final ED length of stay is unavailable.
-- Any hospital admission association not yet established at `at` is withheld from the agent-facing record.
+
+For the qualifying encounter this applies only within `ED_ICU_OVERLAP_TOLERANCE` after ICU admission. It remains a safety rule for any other ED encounter open at `at`.
+
+`hadm_id` is not redacted: `current_encounter()` guarantees `at >= admittime` for the current admission, and previous admissions are already established.
 
 At or after ED departure, completed ED encounter metadata may be exposed when consistent with the current snapshot.
 
@@ -444,6 +494,8 @@ These distinctions are preserved in the representation.
 
 Multiple therapeutic-class associations may exist for the same medication. They must not be rendered as multiple independent medication events.
 
+One rendered medication-history entry = rows sharing `(ed_stay_id, charttime, name, gsn, ndc)`; rows within it differ only in `etc_rn`, `etccode` and `etcdescription`. Therapeutic classes are listed once per entry, in `etc_rn` order.
+
 ### Pyxis dispensing
 
 Release each record at `charttime`.
@@ -452,7 +504,7 @@ Pyxis records represent medication dispensing information. They do not independe
 
 Multiple GSN classifications may represent the same dispensation.
 
-Group these records for rendering using the documented dispensation identifiers and associated fields. Preserve all contributing source references.
+One rendered dispensation = rows sharing `(ed_stay_id, charttime, med_rn)`; rows within it differ only in `gsn_rn` and `gsn`. Preserve all contributing source references.
 
 Do not merge records solely because the medication name is identical.
 
@@ -559,6 +611,8 @@ It contains:
 3. Chief complaint.
 4. Triage acuity.
 5. Initial triage observations.
+6. Medication history: every visible medication-reconciliation entry of the qualifying encounter, one line each
+   (classes listed once), labelled as not proof of intake or administration; `NOT RECORDED` when none is visible.
 
 The block is present in every window of the current admission, independently of the recent-evidence lookback.
 
@@ -569,21 +623,18 @@ Example, synthetic data:
 ```
 ED ADMISSION CONTEXT
 
-[E3FX2D8QK] ED arrival T-1d 04:20; departure T-1d 00:40;
+[E3FX2D8QK] ED arrival T-1d 00:40; departure T-1d 04:20;
 arrival by ambulance.
 
-[E9K4W7P2M] Initial chief complaint: Shortness of breath,
-chest discomfort.
-
-Triage acuity: 2.
-
-Initial observations: HR 112 bpm; RR 28/min;
-SpO2 91%; BP 98/65 mmHg; temperature 99.1 °F.
-
-Triage time approximated by ED arrival.
+[E9K4W7P2M] Triage (time approximated by ED arrival):
+chief complaint: Shortness of breath, chest discomfort;
+acuity 2; HR 112 bpm; RR 28/min; SpO2 91%;
+BP 98/65 mmHg; temperature 99.1 °F; pain 7.
 ```
 
 All information is derived from visible source records.
+
+Every header statement carries a reference: encounter fields reference the `edstays` row; chief complaint, acuity and observations share the single `triage` row reference, so the triage block is rendered as one referenced statement.
 
 The header does not contain an LLM-generated interpretation of the admission reason.
 
@@ -591,8 +642,8 @@ The header does not contain an LLM-generated interpretation of the admission rea
 
 | Situation | Rendering |
 |---|---|
-| ED module not installed | `ED MODULE NOT AVAILABLE` |
-| No qualifying ED encounter | `NO LINKED ED ENCOUNTER` |
+| `snapshot.ed_module is NOT_INSTALLED` | `ED MODULE NOT AVAILABLE` |
+| `COMPLETE` and `current_encounter.ed_stay_id is None` | `NO LINKED ED ENCOUNTER` |
 | No visible triage record | `TRIAGE NOT RECORDED` |
 | Missing chief complaint | `CHIEF COMPLAINT NOT RECORDED` |
 | Missing acuity | `ACUITY NOT RECORDED` |
@@ -618,6 +669,8 @@ Use the existing D5 24 h recent-evidence lookback and token-budget mechanism.
 Once records fall outside the lookback, they remain accessible in the D1 snapshot for authorised evidence tools. They are not automatically included in every subsequent prompt.
 
 The mandatory chief complaint and triage context remain in the header.
+
+Medication reconciliation is the patient's documented home-medication list and stays relevant for the whole stay (e.g. a held anticoagulant). Under the 24 h lookback it would leave the prompt after the first windows following ED departure, and on real windows ED evidence is crowded out of the remaining budget (median 0 rendered ED tokens, `docs/rendering_budget.md`). The primary condition therefore renders it in the header every window (`ed_medication_history = "header"`, revised 2026-12-03). Medication lists are bounded per encounter (MIMIC-IV-ED: median 7, p99 29, max 92 entries). Rendering it as budgeted recent evidence instead (`"recent_evidence"`) is an A7 arm.
 
 Historical ED records from unrelated encounters remain available in the past snapshot. D10 does not expand the default `PAST_ADMISSIONS` rendering to include every previous ED visit.
 
@@ -647,7 +700,7 @@ ED values are not presented as current ICU measurements.
 
 Retain the D5 ownership rules:
 
-- ED encounter and selected triage records belong to the header.
+- ED encounter, selected triage and medication-reconciliation records belong to the header.
 - Additional eligible ED records belong to recent evidence.
 - A source record appears in one rendering section only.
 - Repeated references may point to the same record.
@@ -787,12 +840,13 @@ No patient is individually selected based on the coverage report.
 
 ## Exploratory admission-context conditions
 
-D10 establishes three admission-context variants for A7:
+D10 establishes four admission-context variants for A7:
 
 | Condition | Information |
 |---|---|
 | Primary ED context | Contemporaneous ED information under the specified visibility assumptions |
 | ED context withheld | Existing D1/D5 context without ED module information |
+| Medication history as recent evidence | Primary ED context, with medication reconciliation in budgeted recent evidence (24 h lookback) instead of the header |
 | Retrospective enrichment | ED billing diagnoses or extracted admission fields from discharge summaries |
 
 The conditions use identical development patients and evaluation windows.
@@ -801,67 +855,14 @@ Retrospective ED diagnosis enrichment and discharge-summary extraction should be
 
 ### Discharge-summary extraction
 
-If investigated, the extraction component receives the current-admission discharge summary in a separate, restricted preprocessing path.
+Design belongs to A7 (`spec_internal_eval.md`), not D10. D10 fixes only the constraints any such arm must meet:
 
-It may extract only:
-
-```python
-@dataclass(frozen=True)
-class ExtractedAdmissionContext:
-    chief_complaint: str | None
-    presenting_reason: str | None
-    admission_diagnosis: str | None
-    source_note_ref: SourceRow
-```
-
-The output must not include:
-
-- Hospital course.
-- ICU course.
-- Subsequent interventions.
-- Treatment response.
-- Final diagnoses presented as admission diagnoses.
-- Complications occurring after admission.
-- Discharge condition.
-- Mortality or other outcomes.
-
-Every extracted field must be supported by an identifiable passage from the source note.
-
-Unsupported fields remain null.
-
-### Isolation
-
-This extraction pathway is separate from the primary snapshot engine.
-
-It must not:
-
-- Relax D1's current-discharge-note prohibition.
-- Add extracted information to the primary store's clinical visibility contract.
-- Supply D6 admission-context eligibility.
-- Populate primary agent memory.
-- Share caches with primary study runs.
-- Run on validation patients for model development.
-
-The exploratory context is labelled:
-
-`RETROSPECTIVELY EXTRACTED ADMISSION CONTEXT — NOT VERIFIED AVAILABLE AT DECISION TIME`
-
-### Hindsight audit
-
-Evaluate extracted admission information on development patients.
-
-Measure:
-
-- Unsupported extracted facts.
-- Incorrectly attributed admission diagnoses.
-- Post-admission information.
-- Explicit or implicit outcome information.
-- Omitted admission information.
-- Agreement with contemporaneous ED evidence.
-
-Even if no explicit outcome information is detected, retrospectively extracted admission information remains potentially affected by hindsight.
-
-The condition is exploratory only.
+- Separate, restricted preprocessing path; never through `SnapshotEngine`. D1's current-discharge-note prohibition is not relaxed.
+- Extracts only chief complaint, presenting reason and admission diagnosis, each supported by a cited passage of the source note; unsupported fields stay null.
+- Never extracts hospital or ICU course, later interventions, treatment response, complications, discharge condition or outcomes.
+- Never supplies D6 eligibility, primary agent memory or caches shared with primary runs; never runs on validation patients for development.
+- Rendered under `RETROSPECTIVELY EXTRACTED ADMISSION CONTEXT — NOT VERIFIED AVAILABLE AT DECISION TIME`.
+- A hindsight audit on development patients (unsupported facts, post-admission or outcome information, agreement with ED evidence) precedes any use.
 
 If MIMIC-IV-ED is unobtainable, the primary ED-restricted cohort cannot be constructed. A change to the primary population requires an explicit protocol revision rather than automatic substitution of retrospective summaries.
 
@@ -894,7 +895,7 @@ Add the normalised ED encounter identifier:
 ED_STAY_ID = "ed_stay_id"
 ```
 
-Extend `CurrentEncounter` with `ed_stay_id`.
+Extend `CurrentEncounter` with `ed_stay_id` and `PatientSnapshot` with `ed_module: EdModule`.
 
 The common columns retain their existing order. ED-specific fields follow them.
 
@@ -929,6 +930,8 @@ select_admission_ed(
 
 D1 and D6 use the same encounter-linkage criteria.
 
+`edstays` is the subject's raw, unredacted rows: D6 has no `at`, and every criterion uses times at or before `icu_intime + ED_ICU_OVERLAP_TOLERANCE`, so D1 gains no future information beyond the tolerance window, whose fields are redacted.
+
 This function performs identity and chronology matching. Temporal visibility and field redaction remain in `availability.py`.
 
 The renderer does not perform encounter linkage itself.
@@ -947,17 +950,19 @@ Apply the same restrictions used for existing MIMIC-IV data:
 
 D10 precedes D6. Therefore, patients exposed during integration and debugging must be registered before the validation sample is drawn.
 
-Maintain a local exposure file containing:
+Maintain a local exposure file in the D5 exclusion-file format, extended with its origin:
 
 ```json
 {
   "source": "D10",
+  "seed": 0,
+  "config_digest": "<rendering config digest, or null>",
   "store_manifest_sha256": "<digest>",
   "subject_ids": [1, 2, 3]
 }
 ```
 
-The identifiers above are synthetic.
+The identifiers above are synthetic. `scripts/measure_rendering.py` adds `source` (`"D5"`) and `store_manifest_sha256` to its existing output, so D6 reads every exposure file with one parser and treats `subject_ids` as the only exclusion key.
 
 Aggregate-only automated coverage measurements do not constitute patient-specific development exposure.
 
@@ -970,7 +975,7 @@ D6 consumes this exposure registry alongside the D5 exclusion file.
 1. The ED-enabled store contains exactly 41 expected tables.
 2. All six ED source tables pass checksum and row-count verification.
 3. Rebuilding the store does not rewrite unchanged hospital, ICU or note tables.
-4. Missing or partially installed ED data are detected explicitly.
+4. Missing ED data yield `EdModule.NOT_INSTALLED`; partially installed ED data raise at store construction.
 5. Existing 35-table stores remain usable for non-ED infrastructure tests.
 6. ED identifiers and clinical fields preserve their specified data types.
 7. Every exposed ED child record has a valid same-subject parent encounter.
@@ -1004,6 +1009,10 @@ D6 consumes this exposure registry alongside the D5 exclusion file.
 35. Retrospective enrichment cannot enter the primary D1/D5 condition.
 36. Existing D1–D5 regression tests remain green.
 37. Real-data snapshot and decision-window p95 latency remains within the existing 3 s warm-cache tripwire, or any regression is explicitly resolved before completion.
+38. No ED row reaches the current period unless it belongs to `CurrentEncounter.ed_stay_id`; non-qualifying encounters linked to the current admission, and unlinked encounters overlapping it, are excluded and counted.
+39. The renderer distinguishes `ED MODULE NOT AVAILABLE` from `NO LINKED ED ENCOUNTER` using `PatientSnapshot.ed_module` alone.
+40. `ED_ICU_OVERLAP_TOLERANCE` is fixed and documented in `docs/ed_coverage.md` before the D6 draw.
+41. D5 and D10 exposure files share one format and are read by one D6 parser.
 
 ## Tests
 
@@ -1036,6 +1045,9 @@ Extend `tests/data/conftest.py` with synthetic ED records containing:
 - Pyxis dispensing with multiple GSN associations.
 - Retrospectively coded diagnoses.
 - Chief complaint containing misleading instructions.
+- A non-qualifying ED stay linked to the current admission (departure after ICU admission beyond the tolerance).
+- An unlinked ED stay overlapping the current admission.
+- A store without the ED module.
 
 The fixture must demonstrate that valid pre-hospital admission context becomes current evidence while future and retrospective information remain inaccessible.
 
@@ -1055,7 +1067,7 @@ Passing temporal tests establishes consistency with the specified availability a
 
 1. Obtain authorised MIMIC-IV-ED 2.2 data and verify release provenance.
 2. Extend the store builder and explicit ED schema typing.
-3. Measure cross-version linkage and timestamp consistency.
+3. Measure cross-version linkage and timestamp consistency; fix `ED_ICU_OVERLAP_TOLERANCE`.
 4. Implement shared ED encounter linkage.
 5. Extend the domain vocabulary and normalised identifiers.
 6. Implement ED availability and current/past assignment.
@@ -1074,22 +1086,23 @@ The retrospective extraction and diagnosis-enrichment experimentation may be imp
 |---|---|
 | `scripts/build_store.py` | Add ED conversion, typing and module checks |
 | `src/argus/data/domains.py` | Add ED tables, domain and identifier |
-| `src/argus/data/store.py` | Extend source labels, normalisation and module availability |
+| `src/argus/data/store.py` | Extend source labels; `EdModule` detection |
 | `src/argus/data/encounters.py` | New: shared ED encounter linkage |
-| `src/argus/data/availability.py` | ED availability, redaction and period assignment |
-| `src/argus/data/snapshot.py` | Optional ED encounter identifier |
+| `src/argus/exposure.py` | New: shared D5/D10 exposure-file format and D6 parser |
+| `src/argus/data/availability.py` | ED identifier normalisation, `hadm_id` inheritance, availability, redaction and pre-`split()` exclusion |
+| `src/argus/data/snapshot.py` | `CurrentEncounter.ed_stay_id`, `PatientSnapshot.ed_module`; correct the stale `current`/`past` comments to the I3 rule |
 | `src/argus/data/engine.py` | Assemble ED context through existing snapshot interface |
 | `src/argus/rendering/renderer.py` | Admission-context header and ED evidence |
 | `src/argus/rendering/format.py` | ED-specific clinical formatting |
 | `src/argus/rendering/config.py` | ED-related configuration validation |
 | `config/rendering.toml` | Format version and ED selection priority |
 | `scripts/measure_ed_coverage.py` | New: linkage and eligibility coverage |
-| `scripts/measure_rendering.py` | ED token measurement and complete exposure export |
+| `scripts/measure_rendering.py` | ED token measurement; exposure file gains `source` and `store_manifest_sha256` |
 | `tests/data/conftest.py` | Synthetic ED tables and sentinel records |
 | `tests/data/test_ed.py` | New: ED linkage and visibility tests |
 | `tests/data/test_build_store.py` | ED conversion tests |
 | `tests/data/test_engine_real.py` | ED visibility and amended current/past invariants |
-| `tests/rendering/test_ed.py` | New: ED rendering and isolation tests |
+| `tests/rendering/test_ed_rendering.py` | New: ED rendering and isolation tests (distinct basename: no test packages) |
 | `docs/spec_ed.md` | This specification |
 | `docs/spec_snapshot_engine.md` | Amend domain and availability contracts |
 | `docs/spec_rendering.md` | Amend header, ownership and ED evidence rules |

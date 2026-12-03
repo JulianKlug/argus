@@ -3,7 +3,7 @@
 Specs: docs/spec_snapshot_engine.md, docs/spec_decision_window.md.
 """
 
-from argus.data.domains import DecisionAction, DecisionCategory, Domain
+from argus.data.domains import DecisionAction, DecisionCategory, Domain, EdModule
 from argus.data.engine import SnapshotEngine
 from argus.data.errors import (
     AmbiguousEncounterError, NotInIcuStayError, SnapshotError, SubjectNotFoundError,
@@ -21,6 +21,7 @@ __all__ = [
     "DecisionWindow",
     "Demographics",
     "Domain",
+    "EdModule",
     "NotInIcuStayError",
     "PatientSnapshot",
     "SnapshotEngine",

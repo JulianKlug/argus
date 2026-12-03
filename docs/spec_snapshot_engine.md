@@ -102,6 +102,7 @@ class CurrentEncounter:
     stay_id: int
     icu_intime: datetime
     first_careunit: str
+    ed_stay_id: int | None = None  # qualifying ED encounter (D10, spec_ed.md)
 
 @dataclass(frozen=True)
 class ClinicalRecord:
@@ -113,13 +114,19 @@ class PatientSnapshot:
     at: datetime
     demographics: Demographics
     current_encounter: CurrentEncounter
-    current: ClinicalRecord        # current episode (see D2/D6 split rule)
-    past: ClinicalRecord           # event_time <  current_encounter.admittime, not current
+    current: ClinicalRecord        # current episode (audit I3): event_time >= admittime, current hadm_id,
+                                   # or null hadm_id and event_time >= edregtime
+    past: ClinicalRecord           # every other visible row
+    ed_module: EdModule = EdModule.NOT_INSTALLED   # D10: COMPLETE or NOT_INSTALLED
+
+class EdModule(Enum):
+    COMPLETE, NOT_INSTALLED
 
 class Domain(Enum):
     ENCOUNTERS, CHARTED_OBSERVATIONS, LABS, MICROBIOLOGY, ORDERS,
     MEDICATION_ORDERS, MEDICATION_ADMINISTRATIONS, INPUTS, INPUT_INGREDIENTS,
-    OUTPUTS, PROCEDURES, DIAGNOSES, NOTES, OUTPATIENT_MEASUREMENTS
+    OUTPUTS, PROCEDURES, DIAGNOSES, NOTES, OUTPATIENT_MEASUREMENTS,
+    ED_CONTEXT   # D10
 
 class SnapshotError(Exception): ...
 class SubjectNotFoundError(SnapshotError): ...
@@ -175,6 +182,17 @@ columns below. `caregiver_id`, `provider_id`, `order_provider_id`, `enter_provid
 | transfers | ENCOUNTERS | `intime <= at` | `outtime > at` → null |
 | services | ENCOUNTERS | `transfertime <= at` | — |
 | patients | Demographics | — | `dod` dropped; `age_at_t`, `care_years` computed (selects guidelines in force; static, no leak) |
+| edstays | ED_CONTEXT | `intime <= at` | `outtime > at` → `outtime, disposition` null |
+| triage | ED_CONTEXT | parent `intime <= at` (approximation, `is_time_approximated`) | — |
+| vitalsign, medrecon, pyxis | ED_CONTEXT | `charttime <= at`; null `charttime` never visible | — |
+| diagnosis (ED) | ED_CONTEXT | never (retrospective billing codes) | — |
+
+ED rows (D10, `spec_ed.md`): source `stay_id` renamed `ed_stay_id`, ICU `stay_id` null; children take `hadm_id` from
+their own subject's `edstays` row (orphans dropped). Before `split()`, only the qualifying encounter
+(`encounters.select_admission_ed`) and encounters ended before the current episode, not linked to it, with
+valid chronology, are kept; rows of the latter must also predate the episode. No ED row reaches the current
+period unless it belongs to `CurrentEncounter.ed_stay_id`. Without the ED module (35-table store) every ED
+table is an empty frame and `ed_module` is `NOT_INSTALLED`.
 
 Not exposed: `provider`, `caregiver` (ID lists); `d_*` used only for labels.
 

@@ -250,5 +250,5 @@ def test_public_api_is_spec_names_only():
     assert sorted(argus.data.__all__) == sorted([
         "SnapshotEngine", "PatientSnapshot", "ClinicalRecord", "Demographics", "CurrentEncounter", "Domain",
         "SnapshotError", "SubjectNotFoundError", "NotInIcuStayError", "AmbiguousEncounterError",
-        "DecisionWindow", "DecisionCategory", "DecisionAction",
+        "DecisionWindow", "DecisionCategory", "DecisionAction", "EdModule",
     ])

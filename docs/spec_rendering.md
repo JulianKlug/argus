@@ -184,11 +184,17 @@ Section markers (`=== NAME ===`) are reserved; see Escaping.
 - Age at `at` and sex.
 - `care_years`.
 - Admission type, admission location, hospital admission anchor, ED arrival when recorded.
+- ED admission context (D10, `spec_ed.md`): ED arrival, departure, arrival transport; one triage statement with
+  chief complaint, acuity (ESI 1-5) and initial observations in source units, time approximated by ED arrival.
+  `ED MODULE NOT AVAILABLE` (store without ED) and `NO LINKED ED ENCOUNTER` (no qualifying encounter) are decided
+  by `snapshot.ed_module`; missing parts render `TRIAGE NOT RECORDED`, `CHIEF COMPLAINT NOT RECORDED`,
+  `ACUITY NOT RECORDED`, `<observation> NOT RECORDED`. Then the ED medication history, one line per reconciled
+  medication (`ed_medication_history = "header"`; `"recent_evidence"` is an A7 arm). Present in every window of the admission.
 - ICU care unit, ICU admission anchor.
 - Services: every visible `services` row (admitting service, then each change), time order.
 - Care units: every visible `transfers` row (ED, wards, ICUs), time order.
 
-The admission, ICU stay, service and transfer rows are cited by ref ID and owned by the header. Admission context is always present: MIMIC-IV has no admission note, chief complaint or admission diagnosis, so these rows are the only reason-for-admission data visible at `at`. The header is mandatory; service and care-unit lists are bounded per admission (MIMIC-IV max 34 transfers). Absent lists render `NOT RECORDED`.
+The admission, ICU stay, service, transfer and qualifying ED encounter and triage rows are cited by ref ID and owned by the header. Admission context is always present: MIMIC-IV has no admission note, chief complaint or admission diagnosis, so these rows are the only reason-for-admission data visible at `at`. The header is mandatory; service and care-unit lists are bounded per admission (MIMIC-IV max 34 transfers). Absent lists render `NOT RECORDED`.
 
 **Excluded demographics:** `race`, `language`, `insurance` and `marital_status` are not rendered. They are not needed to judge ICU decisions and may introduce demographic bias into flags. Including them is a separate experimental condition (see Configuration).
 
@@ -298,6 +304,10 @@ Known time is `max(event_time, available_time)`: a culture collected T-30:00 and
    9. Charted observations
    10. Encounters
    11. Outpatient measurements
+   12. ED context (D10): ED vital signs; medication history (one item per `(ed_stay_id, charttime, name, gsn, ndc)`,
+       classes listed once in `etc_rn` order); Pyxis dispensing (one item per `(ed_stay_id, charttime, med_rn)`).
+       Grouped items cite every contributing row. Labelled historical, not current ICU measurements; reconciliation
+       and dispensing labelled as not proof of intake or administration.
 3. Newest known time first.
 4. `source_table`, `source_row`.
 
@@ -365,6 +375,9 @@ Rules, applied in `escape.py`:
 1. Normalise line endings to `\n`; remove control characters except `\n` and `\t`.
 2. Render multi-line text as a block with every line prefixed by `| `.
 3. Single-line values containing `===` are rendered with the sequence replaced by `= = =`.
+
+4. ED statement text (chief complaint, medication name, pain, rhythm; D10) stays inside its one referenced statement:
+   line breaks become ` / `, `[`/`]` become `(`/`)` (no forged reference), `<|` and `|>` are split (no role delimiter).
 
 Consequence: no untrusted text can produce a line starting with `===`, so it cannot open a section or impersonate structure. Escaping is structural only; it does not guarantee the model ignores embedded instructions (see Residual Risks).
 
