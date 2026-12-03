@@ -7,6 +7,9 @@ so D6 can exclude these patients from the validation draw.
     ARGUS_STORE_DIR=/path/to/store uv run python scripts/measure_rendering.py \
         --subjects-out /outside/repo/d5_subjects.json --out /tmp/d5_aggregates.json
 
+D10 (docs/spec_ed.md): `--ed-linked-only --exposure-source D10` samples only ICU stays with a qualifying ED
+encounter and reports ED header tokens, ED rows per window and ED recent-evidence tokens.
+
 Sample:
     random  first --random valid windows among seeded candidates (stay, instant in stay)
     heavy   top --heavy windows by visible current-admission record count among --candidates
@@ -26,6 +29,7 @@ from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import date
+from enum import Enum
 from pathlib import Path
 
 import duckdb
@@ -34,6 +38,8 @@ import pandas as pd
 
 from argus.data import AmbiguousEncounterError, DecisionCategory, Domain, NotInIcuStayError, SnapshotEngine
 from argus.data.domains import EVENT_TIME, IS_PENDING, SOURCE_ROW, SOURCE_TABLE
+from argus.data.encounters import select_admission_ed
+from argus.exposure import ExposureFile, ExposureSource
 from argus.llm import policy
 from argus.llm.backends import connect
 from argus.llm.config import DEFAULT_CONFIG as LLM_CONFIG
@@ -42,6 +48,7 @@ from argus.rendering import RefKind, Renderer, RenderingBudgetError, Section, lo
 from argus.rendering import format as fmt
 from argus.rendering.config import Budget
 from argus.rendering.references import record_id
+from argus.rendering.renderer import DOMAIN_NAMES
 from argus.rendering.types import OPTIONAL_SECTIONS, SourceRow
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +61,14 @@ RANDOM_CANDIDATES = 300  # first RANDOM_WINDOWS valid ones are kept
 UNBOUNDED = 10**9
 PERCENTILES = (50, 95, 99)
 SKIPPED = (AmbiguousEncounterError, NotInIcuStayError)
+ED_HEADER_START = f"{fmt.ED_CONTEXT_TITLE}:"
+ED_HEADER_END = "ICU"  # next header line after the ED block
+ED_SUBHEADING = f"--- {DOMAIN_NAMES[Domain.ED_CONTEXT]} ---"
+
+
+class Sampling(Enum):
+    ALL_STAYS = "all"
+    ED_LINKED = "ed_linked"  # stays with a qualifying ED encounter (shared D1/D6 linkage)
 
 # Per-process state, set by _init.
 _engine: SnapshotEngine | None = None
@@ -83,11 +98,19 @@ def tokenizers(names: tuple[str, ...]) -> tuple[dict, dict]:
     return counters, digests
 
 
-def stays(store: Path) -> list[tuple[int, pd.Timestamp, pd.Timestamp]]:
+def stays(store: Path, sampling: Sampling) -> list[tuple[int, pd.Timestamp, pd.Timestamp]]:
     rows = duckdb.sql(
-        f"SELECT subject_id, intime, outtime FROM '{store}/icu/icustays.parquet' WHERE outtime > intime ORDER BY stay_id"
+        f"SELECT subject_id, hadm_id, intime, outtime FROM '{store}/icu/icustays.parquet' "
+        f"WHERE outtime > intime ORDER BY stay_id"
     ).fetchall()
-    return [(s, pd.Timestamp(i), pd.Timestamp(o)) for s, i, o in rows]
+    if sampling is Sampling.ED_LINKED:
+        edstays = duckdb.sql(f"SELECT subject_id, hadm_id, stay_id, intime, outtime FROM '{store}/ed/edstays.parquet'").df()
+        by_hadm = {hadm: group for hadm, group in edstays.dropna(subset=["hadm_id"]).groupby("hadm_id")}
+        rows = [
+            (s, h, i, o) for s, h, i, o in rows
+            if h in by_hadm and select_admission_ed(by_hadm[h], s, h, pd.Timestamp(i)) is not None
+        ]
+    return [(s, pd.Timestamp(i), pd.Timestamp(o)) for s, _, i, o in rows]
 
 
 def candidates(all_stays: list, rng: random.Random, n: int) -> list[tuple[int, str]]:
@@ -143,6 +166,8 @@ def measure(candidate: tuple[int, str]) -> dict | None:
         "categories": _category_tokens(unbudgeted.text),
         "core_present": _core_presence(window),
         "ids": {i: _key(r) for i, r in unbudgeted.refs.items() if r.kind is not RefKind.TREND},
+        "ed_header": _count(_ed_header(unbudgeted.text)),
+        "ed_rows": len(window.snapshot.current.get(Domain.ED_CONTEXT)),
     }
 
     started = time.perf_counter()
@@ -159,8 +184,28 @@ def measure(candidate: tuple[int, str]) -> dict | None:
         "selected": {s.value: rendered.rendered_items[s] for s in OPTIONAL_SECTIONS},
         "omitted": {s.value: rendered.omissions[s] for s in OPTIONAL_SECTIONS},
         "domain_omitted": {d.value: rendered.domain_omissions.get(d, 0) for d in Domain},
+        "ed_recent": _count(_ed_recent(rendered.text)),
     }
     return result
+
+
+def _count(text: str) -> dict:
+    return {name: counter(text) for name, counter in _counters.items()}
+
+
+def _ed_header(text: str) -> str:
+    """ED admission-context lines of the header, e.g. 'ED admission context:' + encounter + triage."""
+    header = text.split("=== DECISIONS ===", 1)[0].split("\n")
+    start = next(i for i, line in enumerate(header) if line.startswith(ED_HEADER_START))
+    end = next(i for i in range(start + 1, len(header)) if header[i].startswith(ED_HEADER_END))
+    return "\n".join(header[start:end])
+
+
+def _ed_recent(text: str) -> str:
+    """ED subsection of RECENT EVIDENCE ('' when no ED record selected)."""
+    if ED_SUBHEADING not in text:
+        return ""
+    return text.split(ED_SUBHEADING, 1)[1].split("\n\n=== ", 1)[0]
 
 
 def _key(ref) -> str:
@@ -254,6 +299,9 @@ def aggregate(results: list[dict], names: tuple[str, ...]) -> dict:
     }
     labels = list(results[0]["core_present"]) if results else []
     out["core_presence"] = {label: statistics.fmean(r["core_present"][label] for r in results) for label in labels}
+    out["ed_header"] = {n: stats([r["ed_header"][n] for r in results]) for n in names}
+    out["ed_rows"] = stats([r["ed_rows"] for r in results])
+    out["ed_recent_budgeted"] = {n: stats([r["ed_recent"][n] for r in ok]) for n in names}
     out["render_s"] = stats([r["render_s"] for r in ok])
     out["get_window_s"] = stats([r["window_s"] for r in results])
     return out
@@ -280,6 +328,11 @@ def main() -> None:
     parser.add_argument("--heavy", type=int, default=HEAVY_WINDOWS)
     parser.add_argument("--candidates", type=int, default=HEAVY_CANDIDATES)
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    parser.add_argument("--ed-linked-only", action="store_true", help="sample stays with a qualifying ED encounter")
+    parser.add_argument(
+        "--exposure-source", choices=[s.value for s in ExposureSource], default=ExposureSource.D5.value,
+        help="deliverable recorded in the exposure file",
+    )
     args = parser.parse_args()
 
     store = os.environ.get(STORE_ENV)
@@ -290,7 +343,7 @@ def main() -> None:
 
     config = load_config()
     _, digests = tokenizers(config.tokenizers)
-    all_stays = stays(Path(store))
+    all_stays = stays(Path(store), Sampling.ED_LINKED if args.ed_linked_only else Sampling.ALL_STAYS)
     random_pool = candidates(all_stays, random.Random(args.seed), max(RANDOM_CANDIDATES, args.random))
     heavy_pool = candidates(all_stays, random.Random(args.seed + 1), args.candidates)
 
@@ -308,12 +361,13 @@ def main() -> None:
 
     names = config.tokenizers
     store_manifest = Path(store) / "manifest.json"
+    manifest_sha256 = hashlib.sha256(store_manifest.read_bytes()).hexdigest()
     report = {
         "command": " ".join(["scripts/measure_rendering.py", *sys.argv[1:]]),
         "seed": args.seed,
         "config_digest": config.digest(),
         "model_digests": digests,
-        "store_manifest_sha256": hashlib.sha256(store_manifest.read_bytes()).hexdigest(),
+        "store_manifest_sha256": manifest_sha256,
         "random": aggregate(random_results, names),
         "heavy": aggregate(heavy_results, names),
         "all": aggregate(random_results + heavy_results, names),
@@ -324,11 +378,10 @@ def main() -> None:
 
     # Validation hygiene: every candidate subject that may have been measured.
     subjects = sorted({s for s, _ in random_pool} | {s for s, _ in heavy})
-    args.subjects_out.parent.mkdir(parents=True, exist_ok=True)
-    args.subjects_out.write_text(json.dumps({
-        "seed": args.seed, "config_digest": config.digest(), "subject_ids": subjects,
-    }))
-    os.chmod(args.subjects_out, 0o600)
+    ExposureFile(
+        source=ExposureSource(args.exposure_source), seed=args.seed, config_digest=config.digest(),
+        store_manifest_sha256=manifest_sha256, subject_ids=tuple(subjects),
+    ).write(args.subjects_out)
     print(f"aggregates -> {args.out}; {len(subjects)} subjects -> {args.subjects_out}", file=sys.stderr)
 
 
