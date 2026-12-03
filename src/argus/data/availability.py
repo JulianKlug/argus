@@ -29,9 +29,12 @@ _MICRO_RESULT_COLUMNS = (
     "dilution_text", "dilution_comparison", "dilution_value", "interpretation", "comments",
 )
 _MICRO_PENDING_KEY = ["micro_specimen_id", "test_itemid"]
+# Result times of a pending row: when (and so whether) it will result, e.g. culture positivity (audit I2).
+_LAB_RESULT_TIME_COLUMNS = ("storetime",)
+_MICRO_RESULT_TIME_COLUMNS = ("storetime", "storedate")
 _ADMISSION_OUTCOME_COLUMNS = ("dischtime", "deathtime", "discharge_location", "hospital_expire_flag")
 _ICUSTAY_END_COLUMNS = ("outtime", "los", "last_careunit")
-_INTERVAL_END_COLUMNS = ("endtime", "statusdescription")
+_INTERVAL_END_COLUMNS = ("endtime", "statusdescription", "continueinnextdept")
 _POE_HIDDEN_COLUMNS = ["order_status"]
 _YEAR_GROUP_SEPARATOR = "-"  # anchor_year_group, e.g. "2014 - 2016"
 
@@ -188,9 +191,16 @@ class Timeline:
         self._visible_cache[table] = result
         return result
 
-    def split(self, frame: pd.DataFrame, admittime: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
-        """(current, past): event_time >= admittime vs < admittime."""
-        is_current = frame[EVENT_TIME] >= admittime
+    def split(
+        self, frame: pd.DataFrame, admittime: pd.Timestamp, edregtime: pd.Timestamp | None,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """(current, past). Current episode starts at ED arrival (audit I3): current if event_time >= admittime,
+        linked to the current admission, or unlinked (null hadm_id) and at or after edregtime.
+        e.g. ED lactate drawn 06:30, hadm_id null, ED arrival 06:00, admittime 08:00 -> current."""
+        linked = (frame[HADM_ID] == self._current_hadm_id).fillna(False).astype(bool)
+        is_current = (frame[EVENT_TIME] >= admittime) | linked
+        if edregtime is not None and not pd.isna(edregtime):
+            is_current |= frame[HADM_ID].isna() & (frame[EVENT_TIME] >= edregtime)
         return frame[is_current].reset_index(drop=True), frame[~is_current].reset_index(drop=True)
 
     # ── shared mechanics ──────────────────────────────────────────────────
@@ -257,7 +267,7 @@ class Timeline:
         drawn = rows["charttime"]
         resulted = _latest(drawn, rows["storetime"])
         pending = _is_after(resulted, self._at)
-        _withhold(rows, pending, _LAB_RESULT_COLUMNS)
+        _withhold(rows, pending, _LAB_RESULT_COLUMNS + _LAB_RESULT_TIME_COLUMNS)
         available = resulted.where(~pending, drawn)
         return self._finish(table, rows, drawn, available, is_pending=pending)
 
@@ -267,7 +277,7 @@ class Timeline:
         stored = rows["storetime"].fillna(_eod(rows["storedate"]))
         resulted = _latest(collected, stored)
         pending = stored.isna() | _is_after(resulted, self._at)
-        _withhold(rows, pending, _MICRO_RESULT_COLUMNS)
+        _withhold(rows, pending, _MICRO_RESULT_COLUMNS + _MICRO_RESULT_TIME_COLUMNS)
         available = resulted.where(~pending, collected)
 
         visible = self._finish(table, rows, collected, available, is_pending=pending)
@@ -275,11 +285,15 @@ class Timeline:
         return visible[~duplicate].reset_index(drop=True)
 
     def _prescription(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
-        """max(starttime, poe.ordertime) <= at; future stoptime withheld."""
+        """max(coalesce(poe.ordertime, starttime), pharmacy.entertime) <= at; future stoptime withheld.
+        Known when ordered (audit I4): an antibiotic ordered 05:00 to start 08:00 is visible at 05:00, starttime
+        kept as a planned time. Same event time as the D2 MEDICATION ORDER decision.
+        A row added to the order later (pharmacy re-issue, e.g. new dose entered 12:00) is visible when entered."""
         ordertime = _lookup(rows["poe_id"], self._poe_ordertimes())
-        available = _latest(rows["starttime"], ordertime.astype(rows["starttime"].dtype))
+        ordered = ordertime.astype(rows["starttime"].dtype).fillna(rows["starttime"])
+        entered = _lookup(rows["pharmacy_id"], self._pharmacy_entertimes()).astype(ordered.dtype)
         truncated = _withhold(rows, _is_after(rows["stoptime"], self._at), ["stoptime"])
-        return self._finish(table, rows, rows["starttime"], available, is_truncated=truncated)
+        return self._finish(table, rows, ordered, _latest(ordered, entered), is_truncated=truncated)
 
     def _pharmacy(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
         """coalesce(entertime, starttime) <= at; future times and unsettled status withheld."""
@@ -312,7 +326,11 @@ class Timeline:
         rows.loc[running, quantity] = _prorate(
             rows.loc[running, quantity], rows.loc[running, "starttime"], rows.loc[running, "endtime"], self._at
         )
-        _withhold(rows, running, _INTERVAL_END_COLUMNS)
+        _withhold(rows, running, [c for c in _INTERVAL_END_COLUMNS if c in rows])
+
+        # Rows are rewritten when the interval ends: storetime dates that edit, possibly after `at`. Always withheld,
+        # so a settled row never changes when its storage time passes (criterion 11); no clinical content.
+        _withhold(rows, pd.Series(True, index=rows.index), ["storetime"])
         return self._finish(table, rows, rows["starttime"], rows["starttime"], is_truncated=running)
 
     def _outpatient(self, table: Table, rows: pd.DataFrame) -> pd.DataFrame:
@@ -354,6 +372,11 @@ class Timeline:
         """poe_id -> ordertime over all the subject's orders."""
         poe = self._raw(Table.POE)
         return poe.drop_duplicates("poe_id").set_index("poe_id")["ordertime"]
+
+    def _pharmacy_entertimes(self) -> pd.Series:
+        """pharmacy_id -> entertime over all the subject's pharmacy rows."""
+        pharmacy = self._raw(Table.PHARMACY)
+        return pharmacy.drop_duplicates("pharmacy_id").set_index("pharmacy_id")["entertime"]
 
     def _dischtime_of(self, rows: pd.DataFrame) -> pd.Series:
         """Owning admission's dischtime per row; unknown admission -> NaT (never visible)."""

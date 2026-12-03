@@ -63,6 +63,21 @@ PENDING_LAB_DRAWN = AT - 30 * MINUTE
 PENDING_LAB_STORED = AT + 30 * MINUTE
 PENDING_LAB_VALUE = 4.2
 
+# Current admission: ED arrival 2 h before admittime (2180-01-08 08:00).
+ED_ARRIVAL = pd.Timestamp("2180-01-08 06:00")
+ED_LAB_ID, ED_OTHER_ADMISSION_LAB_ID, PRE_ED_LAB_ID = 5, 6, 7
+
+LATE_STORED_ORDER = 9
+FUTURE_START_POE = "1-4"
+FUTURE_START_ORDERED = AT - 2 * HOUR
+# Same order re-issued by pharmacy after AT, e.g. re-dispensed at a new dose: visible when entered, not ordered.
+REISSUED_PHARMACY_ID = 5
+REISSUED_ENTERED = AT + HOUR
+
+# Planned times set when the order is entered, not future facts: e.g. an eMAR dose scheduled for 08:00
+# charted at 07:50, an antibiotic ordered at 05:00 to start at 08:00.
+SCHEDULED_TIMES = frozenset({("emar", "scheduletime"), ("pharmacy", "starttime"), ("prescriptions", "starttime")})
+
 HEADERS = {
     "hosp/admissions": "subject_id,hadm_id,admittime,dischtime,deathtime,admission_type,admit_provider_id,admission_location,discharge_location,insurance,language,marital_status,race,edregtime,edouttime,hospital_expire_flag",
     "hosp/d_hcpcs": "code,category,long_description,short_description",
@@ -179,7 +194,7 @@ def _encounters(d: FixtureData) -> None:
           deathtime=pd.Timestamp("2180-01-20 10:00"), admission_type="EW EMER.", admit_provider_id="P1",
           admission_location="EMERGENCY ROOM", discharge_location="DIED", insurance="Medicare",
           language="ENGLISH", marital_status="WIDOWED", race="WHITE",
-          edregtime=pd.Timestamp("2180-01-08 06:00"), edouttime=pd.Timestamp("2180-01-08 09:00"),
+          edregtime=ED_ARRIVAL, edouttime=pd.Timestamp("2180-01-08 09:00"),
           hospital_expire_flag=1)
     # Sentinel admission/stay last one minute so later `at` values stay unambiguous.
     d.add("hosp/admissions", Kind.SENTINEL, subject_id=SUBJECT, hadm_id=SENTINEL_HADM,
@@ -240,6 +255,15 @@ def _labs(d: FixtureData) -> None:
     # Prior admission lab -> past.
     d.add("hosp/labevents", labevent_id=4, specimen_id=4, charttime=pd.Timestamp("2179-06-03 06:00"),
           storetime=pd.Timestamp("2179-06-03 07:00"), **(lab | dict(hadm_id=PRIOR_HADM)))
+    # ED work-up between edregtime and admittime (audit I3): unlinked -> current, other admission -> past;
+    # unlinked before ED arrival -> past.
+    for labevent_id, hadm_id, charttime in (
+        (ED_LAB_ID, None, ED_ARRIVAL + HOUR),
+        (ED_OTHER_ADMISSION_LAB_ID, PRIOR_HADM, ED_ARRIVAL + HOUR),
+        (PRE_ED_LAB_ID, None, ED_ARRIVAL - HOUR),
+    ):
+        d.add("hosp/labevents", labevent_id=labevent_id, specimen_id=labevent_id, charttime=charttime,
+              storetime=charttime + HOUR, **(lab | dict(hadm_id=hadm_id)))
 
     micro = dict(subject_id=SUBJECT, hadm_id=CURRENT_HADM, spec_itemid=70012, spec_type_desc="BLOOD CULTURE",
                  test_itemid=90201, test_name="Blood Culture, Routine", org_itemid=80002, org_name="E. COLI",
@@ -278,11 +302,19 @@ def _orders(d: FixtureData) -> None:
     d.add("hosp/prescriptions", Kind.SENTINEL, pharmacy_id=2, poe_id="1-3", poe_seq=3, starttime=AT - HOUR,
           stoptime=AT + DAY, **rx)
     d.add("hosp/prescriptions", Kind.SENTINEL, pharmacy_id=3, starttime=SENTINEL_TIME, **rx)
+    # Ordered before AT for a scheduled start after AT (audit I4): visible at ordertime.
+    d.add("hosp/poe", poe_id=FUTURE_START_POE, poe_seq=4, ordertime=FUTURE_START_ORDERED, **order)
+    d.add("hosp/prescriptions", pharmacy_id=4, poe_id=FUTURE_START_POE, poe_seq=4, starttime=AT + 2 * HOUR,
+          stoptime=AT + DAY, **(rx | dict(drug="Ceftriaxone")))
+    d.add("hosp/prescriptions", Kind.SENTINEL, pharmacy_id=REISSUED_PHARMACY_ID, poe_id=FUTURE_START_POE, poe_seq=4,
+          starttime=AT + 3 * HOUR, stoptime=AT + DAY, **(rx | dict(drug="Ceftriaxone")))
 
     pharm = dict(subject_id=SUBJECT, hadm_id=CURRENT_HADM, medication="Norepinephrine", status="Discontinued")
     d.add("hosp/pharmacy", Kind.BOUNDARY, pharmacy_id=1, poe_id="1-2", entertime=AT, starttime=AT,
           stoptime=AT + DAY, verifiedtime=AT + MINUTE, expirationdate=AT + 2 * DAY, **pharm)
     d.add("hosp/pharmacy", Kind.SENTINEL, pharmacy_id=2, entertime=SENTINEL_TIME, starttime=AT - HOUR, **pharm)
+    d.add("hosp/pharmacy", Kind.SENTINEL, pharmacy_id=REISSUED_PHARMACY_ID, poe_id=FUTURE_START_POE,
+          entertime=REISSUED_ENTERED, starttime=AT + 3 * HOUR, **(pharm | dict(medication="Ceftriaxone")))
 
     emar = dict(subject_id=SUBJECT, hadm_id=CURRENT_HADM, enter_provider_id="P1", medication="Heparin",
                 event_txt="Administered")
@@ -363,6 +395,11 @@ def _decisions(d: FixtureData) -> None:
           storetime=WINDOW_START + HOUR, amount=1.0, rate=0.05, statusdescription="ChangeDose/Rate", **drip)
     d.add("icu/inputevents", orderid=8, starttime=WINDOW_START + 2 * HOUR, endtime=WINDOW_START + 3 * HOUR,
           storetime=WINDOW_START + 2 * HOUR, amount=2.0, rate=0.10, statusdescription="Stopped", **drip)
+
+    # Completed before AT, row stored after AT: storetime must not change between snapshots (criterion 11).
+    d.add("icu/inputevents", orderid=LATE_STORED_ORDER, starttime=AT - 3 * HOUR, endtime=AT - 2 * HOUR,
+          storetime=AT + HOUR, itemid=NOREPI_ITEM, amount=60.0, amountuom="mL", statusdescription="FinishedRunning",
+          **stay)
 
 
 def fixture_data() -> FixtureData:

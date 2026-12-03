@@ -416,6 +416,24 @@ def test_record_per_attempt_with_provenance(write_config, fake, clean_env, adapt
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS)
+def test_cost_estimated_from_tokens(write_config, fake, clean_env, adapter):
+    """protects=one cost method across arms (audit I7): every backend records a GPU-seconds estimate from token
+    counts and measured rates, also /v1 backends without timings; fails_when=mistral24 cost per window is null,
+    or the estimate overwrites measured gpu_s."""
+    rates = {"prefill_tok_s": 1000.0, "decode_tok_s": 50.0}
+    client = _client(write_config, fake, adapter=adapter, backend_kw=rates)
+    fake.replies.append(Reply(content="answer"))
+    usage = client.generate(_request("hi"), CTX).usage
+
+    estimate = usage.prompt_tokens / 1000.0 + usage.completion_tokens / 50.0
+    assert usage.gpu_s_estimate == pytest.approx(estimate) and usage.cost_estimate == pytest.approx(2.0 * estimate)
+    (record,) = _records(clean_env)
+    assert record["usage"]["gpu_s_estimate"] == pytest.approx(estimate)
+    if adapter != "ollama":
+        assert usage.gpu_s is None and usage.cost is None
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
 def test_records_rebuild_wire_request_byte_identical(write_config, fake, clean_env, adapter, tmp_path):
     """protects=criterion 10: records alone rebuild every request (messages, tool calls + results, settings)
     byte-identical to what was sent, without inference;

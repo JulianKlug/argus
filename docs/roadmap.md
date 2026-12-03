@@ -5,13 +5,13 @@ Month 1 = 2026-10 (first commit).
 
 ## Goal
 
-Feasibility study: agents scan sequential 6 h windows of 50 MIMIC-IV ICU patients; two clinicians
-adjudicate every flag.
+Feasibility study: agents scan sequential 6 h windows of 50 MIMIC-IV ICU patients admitted through the
+emergency department; two clinicians adjudicate every flag.
 
 | Outcome | Measure |
 |---|---|
 | Primary | PPV of flags (per alert and per unique event), interrater κ, error category distribution, clinical severity |
-| Secondary | False-positive patterns, per-agent contribution (ablation), collaboration contribution, backend sensitivity, latency and cost per window (L12) |
+| Secondary | False-positive patterns, per-agent contribution (ablation), collaboration contribution, backend sensitivity, latency and cost per window (L12; cost estimated from token counts for every backend, measured where timings exist) |
 
 ## Dependencies
 
@@ -49,14 +49,14 @@ Agents talk to D4's interface only, never to a provider. Swapping a model is a c
 
 | Id | Deliverable | Exit criterion | Depends on | Spec |
 |---|---|---|---|---|
-| A0 | Vertical slice | 1 patient, 1 window, 1 model, 1 structured flag, 1 review outcome, end to end | D2, D7 | `spec_harness.md` |
+| A0 | Vertical slice | 1 patient, 1 window, 1 model, 1 structured flag, 1 review outcome, end to end; rendering budgets re-measured on the current config (`scripts/measure_rendering.py`), `docs/rendering_budget.md` updated | D2, D4, D5, D7 | `spec_harness.md` |
 | A1 | Run harness: orchestrator, shared case state, message bus, run log | Implements D8 topologies; replay reconstructs a run exactly from stored records (model id + digest, prompts, settings, outputs, tool responses, evidence refs, messages); fresh-run variability measured; latency, cost per window (L12) | A0, D4, D8 | `spec_harness.md` |
 | A2 | Summary agent | Memory across sequential windows; summaries checked on development cohort | A1, D5 | `spec_agents.md` |
 | A3 | Expert agent (L9) | LLM + deterministic checks (dose ranges, bundle timing); output typed by D7 taxonomy; can query A2, A4 | A1, D5, D7 | `spec_agents.md` |
 | A4 | Research agent (L2) | Retrieval over guideline corpus selected by snapshot `care_years`; guideline changed within range → uncertain, never a violation; answers agent questions | A1 | `spec_agents.md` |
 | A5 | Adjudication agent | Likelihood, severity, escalate yes/no or abstain per flag; weighs evidence and unresolved disagreement | A1, D7 | `spec_agents.md` |
 | A6 | Baselines (L5) | Rule-based ICU trigger tool (Resar 2006); single LLM without agents | A1, D7 | `spec_baselines.md` |
-| A7 | Internal evaluation (L4) | Injected-error paired set on development cohort; arms: single LLM, independent agents, sequential, collaborative, ≥2 backends; token budget matched or reported; ablation switches per agent; flags matched to events (same patient, error, decision); disagreement rate, resolution accuracy, false positives added by collaboration; admission-context sensitivity: arms with and without ED information quantify its contribution | A2–A6, D6 | `spec_internal_eval.md` |
+| A7 | Internal evaluation (L4) | Injected-error paired set on development cohort; arms: single LLM, independent agents, sequential, collaborative, ≥2 backends; token budget matched or reported; ablation switches per agent; flags matched to events (same patient, error, decision); disagreement rate, resolution accuracy, false positives added by collaboration; admission-context sensitivity: arms with and without ED information quantify its contribution | A2–A6, D6, D9 | `spec_internal_eval.md` |
 
 ### P3 Retrospective validation — M8–10 (May–Jul 2027)
 
@@ -102,3 +102,4 @@ Agents talk to D4's interface only, never to a provider. Swapping a model is a c
 | Agents converge on false consensus | Independent first pass; A5 sees dissent; A7 counts flags added by collaboration |
 | A7 arm count × backends exceeds GPU budget | Run arms on a development-window subsample; D4 GPU budget covers it |
 | Backends differ in schema / tool support | D4 capability declaration; orchestrator degrades or refuses per agent |
+| P1 overrun: D6–D10 open in Dec 2026, D7 needs clinician input | Order D10, D6, D7 first; A0 needs neither D8 nor D9, so both may slip into early P2 |

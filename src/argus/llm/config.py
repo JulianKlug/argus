@@ -39,6 +39,8 @@ class BackendConfig:
     capabilities: frozenset[Capability] | None  # allowlist; restricts probed set, never grants
     gpu_cost_per_s: float | None
     currency: str | None
+    prefill_tok_s: float | None         # measured rates (gpu_budget.md) for the GPU-seconds estimate
+    decode_tok_s: float | None
     verification: Path | None           # ZERO_RETENTION note
     api_key_env: str | None
 
@@ -54,8 +56,9 @@ class AgentConfig:
 _BACKEND_KEYS = {
     "adapter", "base_url", "model", "digest", "policy", "context_tokens", "count_tolerance",
     "connect_timeout_s", "request_timeout_s", "control_url", "capabilities", "gpu_cost_per_s",
-    "currency", "verification", "api_key_env",
+    "currency", "verification", "api_key_env", "prefill_tok_s", "decode_tok_s",
 }
+_RATE_KEYS = ("prefill_tok_s", "decode_tok_s")
 _AGENT_KEYS = {"backend", "requires", "temperature", "seed", "max_tokens", "reasoning"}
 
 
@@ -98,6 +101,13 @@ def _backend(name: str, entry: dict) -> BackendConfig:
     if ("gpu_cost_per_s" in entry) != ("currency" in entry):
         raise ValueError(f"backends.{name}: gpu_cost_per_s and currency go together")
 
+    # Estimate needs both rates: prompt / prefill + completion / decode.
+    rates = [entry.get(key) for key in _RATE_KEYS]
+    if (rates[0] is None) != (rates[1] is None):
+        raise ValueError(f"backends.{name}: prefill_tok_s and decode_tok_s go together")
+    if rates[0] is not None and not all(isinstance(r, (int, float)) and not isinstance(r, bool) and r > 0 for r in rates):
+        raise ValueError(f"backends.{name}: token rates must be positive numbers")
+
     capabilities = entry.get("capabilities")
     verification = entry.get("verification")
     return BackendConfig(
@@ -115,6 +125,8 @@ def _backend(name: str, entry: dict) -> BackendConfig:
         capabilities=None if capabilities is None else frozenset(Capability(c) for c in capabilities),
         gpu_cost_per_s=entry.get("gpu_cost_per_s"),
         currency=entry.get("currency"),
+        prefill_tok_s=entry.get("prefill_tok_s"),
+        decode_tok_s=entry.get("decode_tok_s"),
         verification=None if verification is None else REPO_ROOT / verification,
         api_key_env=entry.get("api_key_env"),
     )

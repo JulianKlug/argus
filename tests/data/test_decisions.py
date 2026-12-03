@@ -290,7 +290,7 @@ def test_prescription_decided_at_order_time(catalog):
         _poe("p-2", "Medications", None, "New", START + HOUR),
     ]
     prescriptions = [
-        _rx("Vancomycin", START + 2 * HOUR, poe_id="p-1"),  # 0 ordered before window, first visible in it
+        _rx("Vancomycin", START + 2 * HOUR, poe_id="p-1"),  # 0 ordered before window: previous window
         _rx("Vancomycin", START + 2 * HOUR, poe_id="p-2"),  # 1 ORDER at START + 1h
         _rx("Vancomycin", START + 3 * HOUR),  # 2 no poe: ORDER at starttime
         _rx("NORepinephrine", START + 3 * HOUR, drug_type="BASE"),  # 3 diluent
@@ -301,7 +301,6 @@ def test_prescription_decided_at_order_time(catalog):
     result = _decisions(catalog, POE=poe, PRESCRIPTIONS=prescriptions)[DecisionCategory.MEDICATION]
 
     assert _actions(result, Table.PRESCRIPTIONS) == [
-        (0, DecisionAction.ORDER, START - HOUR),
         (1, DecisionAction.ORDER, START + HOUR),
         (2, DecisionAction.ORDER, START + 3 * HOUR),
         (5, DecisionAction.ORDER, AT),
@@ -311,8 +310,8 @@ def test_prescription_decided_at_order_time(catalog):
 def test_consecutive_windows_list_each_decision_once(catalog):
     """protects=spec criterion 5 + 15 a decision belongs to the window where it first becomes visible,
     keeping its decision time;
-    fails_when=order placed before its scheduled start or late-charted setting lost between windows,
-    or listed twice;
+    fails_when=order placed before its scheduled start not in its ordering window (audit I4), late-charted
+    setting lost between windows, or either listed twice;
     no_claim=decisions never documented."""
     poe = [_poe("p-1", "Medications", None, "New", START - HOUR)]
     prescriptions = [_rx("Vancomycin", START + 2 * HOUR, poe_id="p-1")]  # 0 ordered 05:00, starts 08:00
@@ -322,11 +321,11 @@ def test_consecutive_windows_list_each_decision_once(catalog):
     previous = _window(catalog, START, **tables)
     current = _window(catalog, AT, **tables)
 
-    assert previous[DecisionCategory.MEDICATION].empty
-    assert previous[DecisionCategory.DEVICE_SETTING].empty
-    assert _actions(current[DecisionCategory.MEDICATION], Table.PRESCRIPTIONS) == [
+    assert _actions(previous[DecisionCategory.MEDICATION], Table.PRESCRIPTIONS) == [
         (0, DecisionAction.ORDER, START - HOUR)
     ]
+    assert previous[DecisionCategory.DEVICE_SETTING].empty
+    assert current[DecisionCategory.MEDICATION].empty
     assert _actions(current[DecisionCategory.DEVICE_SETTING], Table.CHARTEVENTS) == [
         (0, DecisionAction.START, START - HOUR)
     ]

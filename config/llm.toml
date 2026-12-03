@@ -1,6 +1,7 @@
 # LLM backends and per-agent settings (docs/spec_llm_backbone.md). No secrets here.
 # context_tokens: measured maximum fully on GPU (docs/backends/gpu_budget.md), not the nominal one.
 # count_tolerance: measured |prompt_eval_count - pre_count| (docs/backends/<name>.md).
+# prefill_tok_s, decode_tok_s: slowest measured rates (gpu_budget.md); GPU-seconds estimate for every backend.
 
 [backends.qwen27]
 adapter = "ollama"
@@ -12,6 +13,8 @@ context_tokens = 65536
 count_tolerance = 0
 gpu_cost_per_s = 1.0
 currency = "GPU_S"
+prefill_tok_s = 1003.0
+decode_tok_s = 48.0
 
 [backends.mistral24]
 adapter = "openai_compat"
@@ -24,6 +27,8 @@ context_tokens = 32768        # /v1 server default; 49152 fits on GPU via native
 count_tolerance = 0
 gpu_cost_per_s = 1.0
 currency = "GPU_S"
+prefill_tok_s = 1431.0
+decode_tok_s = 41.0
 
 [backends.medgemma27]
 adapter = "ollama"
@@ -35,6 +40,8 @@ context_tokens = 65536
 count_tolerance = 0
 gpu_cost_per_s = 1.0
 currency = "GPU_S"
+prefill_tok_s = 1324.0
+decode_tok_s = 35.0
 
 [agents.expert]
 backend = "qwen27"

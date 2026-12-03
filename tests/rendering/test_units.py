@@ -154,6 +154,21 @@ def test_duplicate_core_variable_and_unknown_backend_rejected():
         config(tokenizers=["missing"])
 
 
+def test_core_variable_itemid_sets_validated():
+    """protects=a core variable may span itemids (audit I6: temperature in F and C), each claimed once;
+    fails_when=an itemid shared by two variables, both keys or neither accepted."""
+    rows = lambda *entries: config(core_variables=list(entries))
+    assert rows({"table": "chartevents", "itemids": [1, 2], "label": "a"}).core_variables[0].itemids == (1, 2)
+    for bad in (
+        [{"table": "chartevents", "itemids": [1, 2], "label": "a"}, {"table": "chartevents", "itemid": 2, "label": "b"}],
+        [{"table": "chartevents", "itemid": 1, "itemids": [2], "label": "a"}],
+        [{"table": "chartevents", "label": "a"}],
+        [{"table": "chartevents", "itemids": [], "label": "a"}],
+    ):
+        with pytest.raises(RenderingConfigError):
+            rows(*bad)
+
+
 def test_config_change_changes_digest():
     """protects=config_digest identifies the condition; fails_when=a budget change keeps the digest;
     no_claim=hash strength."""

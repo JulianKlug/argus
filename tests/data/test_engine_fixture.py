@@ -7,15 +7,17 @@ import pytest
 
 import argus.data
 from argus.data import (
-    AmbiguousEncounterError, Domain, NotInIcuStayError, SnapshotEngine, SubjectNotFoundError,
+    AmbiguousEncounterError, DecisionCategory, Domain, NotInIcuStayError, SnapshotEngine, SubjectNotFoundError,
 )
 from argus.data.domains import (
     AVAILABLE_TIME, COMMON_COLUMNS, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, SOURCE_TABLE,
     TABLE_DOMAIN,
 )
 from conftest import (
-    AT, CURRENT_HADM, INFUSION_AMOUNT, INFUSION_AT, MINUTE, PENDING_LAB_STORED, PENDING_LAB_VALUE, SUBJECT,
-    SUBJECT_AMBIGUOUS, SUBJECT_NO_ICU, UNKNOWN_SUBJECT, Kind,
+    AT, CURRENT_HADM, ED_LAB_ID, ED_OTHER_ADMISSION_LAB_ID, FUTURE_START_ORDERED, FUTURE_START_POE, HOUR,
+    INFUSION_AMOUNT, INFUSION_AT, LATE_STORED_ORDER, MINUTE, PENDING_LAB_STORED, PENDING_LAB_VALUE, PRE_ED_LAB_ID,
+    REISSUED_ENTERED, REISSUED_PHARMACY_ID,
+    SCHEDULED_TIMES, SUBJECT, SUBJECT_AMBIGUOUS, SUBJECT_NO_ICU, UNKNOWN_SUBJECT, Kind,
 )
 
 CODED_TABLES = ("diagnoses_icd", "drgcodes", "procedures_icd", "hcpcsevents", "discharge")
@@ -87,6 +89,67 @@ def test_boundary_rows_returned(engine, fixture_store):
     assert (rows[AVAILABLE_TIME] <= AT).all() and (rows[EVENT_TIME] <= AT).all()
 
 
+def _future_values(snapshot) -> set[tuple[str, str]]:
+    """(source_table, column) of every datetime value after `at`, any domain, current and past."""
+    at = pd.Timestamp(snapshot.at)
+    found = set()
+    for frame in (record.get(domain) for record in (snapshot.current, snapshot.past) for domain in Domain):
+        for column in frame.select_dtypes(include="datetime").columns:
+            late = frame[(frame[column] > at).fillna(False)]
+            found |= {(table, column) for table in late[SOURCE_TABLE]}
+    return found - SCHEDULED_TIMES
+
+
+def test_no_datetime_value_after_at(engine):
+    """protects=criterion 10 on every column: no field of a visible row reveals the future (audit I2);
+    fails_when=a pending lab or culture keeps its storetime, telling when (and so whether) it will result."""
+    assert _future_values(engine.get_snapshot(SUBJECT, AT.to_pydatetime())) == set()
+
+
+def test_pending_rows_hide_result_time(engine):
+    """protects=same-day result dates: a pending row carries no storetime or storedate even when not after `at`;
+    fails_when=storedate equal to the day of `at` survives on a pending culture."""
+    rows = _all_rows(engine.get_snapshot(SUBJECT, AT.to_pydatetime()))
+    pending = rows[rows[IS_PENDING].astype(bool)]
+    assert not pending.empty
+    assert pending[["storetime", "storedate"]].isna().all().all()
+
+
+def test_settled_interval_unchanged_after_late_storage(engine):
+    """protects=criterion 11: a completed infusion stored after `at` reads the same before and after storage;
+    fails_when=storetime is hidden at `at` and revealed later, an unflagged change to a settled row."""
+    def infusion(at):
+        rows = engine.get_snapshot(SUBJECT, at.to_pydatetime()).current.get(Domain.INPUTS)
+        return rows[rows["orderid"] == LATE_STORED_ORDER].drop(columns=[IS_PENDING, IS_TRUNCATED]).reset_index(drop=True)
+
+    pd.testing.assert_frame_equal(infusion(AT), infusion(AT + 2 * HOUR))
+
+
+def test_prescription_visible_at_ordertime(engine):
+    """protects=an order placed before `at` for a later start is known at ordering (audit I4), with its decision;
+    fails_when=an antibiotic ordered T-02:00 to start T+02:00 reads as not ordered."""
+    window = engine.get_window(SUBJECT, AT.to_pydatetime())
+    rx = window.snapshot.current.get(Domain.MEDICATION_ORDERS)
+    rx = rx[rx["poe_id"] == FUTURE_START_POE]
+    assert len(rx) == 1 and rx.iloc[0][EVENT_TIME] == FUTURE_START_ORDERED and rx.iloc[0]["starttime"] > AT
+
+    orders = window.get(DecisionCategory.MEDICATION)
+    assert (orders["poe_id"] == FUTURE_START_POE).sum() == 1
+
+
+def test_reissued_prescription_visible_when_entered(engine):
+    """protects=a row added to an existing order later (pharmacy re-issue) is hidden until entered;
+    fails_when=a row entered T+01:00 under an order from T-02:00 is visible at T."""
+    def reissued(at):
+        rx = engine.get_snapshot(SUBJECT, at.to_pydatetime()).current.get(Domain.MEDICATION_ORDERS)
+        return rx[rx["pharmacy_id"] == REISSUED_PHARMACY_ID]
+
+    assert reissued(AT).empty
+
+    row = reissued(REISSUED_ENTERED).iloc[0]
+    assert row[EVENT_TIME] == FUTURE_START_ORDERED and row[AVAILABLE_TIME] == REISSUED_ENTERED
+
+
 def test_pending_lab_resolves_after_storetime(engine):
     """protects=criterion 6 lab drawn before `at`, resulted after;
     fails_when=value visible while pending, or row/value missing once stored;
@@ -152,9 +215,23 @@ def test_snapshot_header_and_split(engine):
     assert snapshot.demographics.marital_status == "WIDOWED"  # current, not prior admission
     assert snapshot.current_encounter.hadm_id == CURRENT_HADM and snapshot.current_encounter.stay_id == 1000
     admittime = pd.Timestamp(snapshot.current_encounter.admittime)
+    edregtime = pd.Timestamp(snapshot.current_encounter.edregtime)
     for domain in Domain:
-        assert (snapshot.current.get(domain)[EVENT_TIME] >= admittime).all()
+        current = snapshot.current.get(domain)
+        early = current[current[EVENT_TIME] < admittime]
+        assert ((early[HADM_ID] == CURRENT_HADM) | (early[HADM_ID].isna() & (early[EVENT_TIME] >= edregtime))).all()
         assert (snapshot.past.get(domain)[EVENT_TIME] < admittime).all()
+
+
+def test_ed_workup_is_current(engine):
+    """protects=current episode starts at ED arrival for records without an admission link (audit I3);
+    fails_when=a lab drawn in the ED before admittime lands in `past`, where no section renders it;
+    no_claim=ED tables (D10)."""
+    snapshot = engine.get_snapshot(SUBJECT, AT.to_pydatetime())
+    current, past = snapshot.current.get(Domain.LABS), snapshot.past.get(Domain.LABS)
+
+    assert ED_LAB_ID in current["labevent_id"].tolist()
+    assert {ED_OTHER_ADMISSION_LAB_ID, PRE_ED_LAB_ID} <= set(past["labevent_id"])
 
 
 def test_empty_domain_keeps_schema(engine):

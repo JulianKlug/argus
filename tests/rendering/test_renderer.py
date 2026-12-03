@@ -540,3 +540,74 @@ def test_recent_evidence_omissions_per_domain():
     assert omitted > 0 and sum(result.domain_omissions.values()) == omitted
     line = next(l for l in coverage.split("\n") if l.startswith("Recent evidence:"))
     assert re.search(r"\((Outputs \d+, )?Charted observations \d+\)\.$", line)
+
+
+LATE_RESULTS_ONE_LAB = 1450  # chars total leaving recent evidence room for one lab line
+
+
+def _late_results():
+    """Specimens collected before the lookback, resulted in the window (audit I1), and a newer-drawn lab."""
+    culture = row("microbiologyevents", 1, AT - 30 * H, "BLOOD CULTURE", micro_specimen_id=1,
+                  spec_type_desc="BLOOD CULTURE", org_name="STAPH AUREUS COAG +", available_time=AT - H)
+    vanco = row("labevents", 1, AT - 26 * H, "Vancomycin", itemid=51009, value="31.2", valuenum=31.2,
+                valueuom="ug/mL", available_time=AT - 30 * M)
+    magnesium = row("labevents", 2, AT - 2 * H, "Magnesium", itemid=50960, value="1.6", valuenum=1.6,
+                    valueuom="mg/dL", available_time=AT - 90 * M)
+    return make_window({Domain.LABS: [vanco, magnesium], Domain.MICROBIOLOGY: [culture]})
+
+
+def test_late_results_in_recent_evidence():
+    """protects=a result known inside the lookback is evidence even if its specimen predates it (audit I1);
+    fails_when=a culture collected T-30:00 and resulted T-01:00 is rendered nowhere."""
+    evidence = _section(render(_late_results()).text, "RECENT EVIDENCE")
+    assert "STAPH AUREUS COAG +" in evidence
+    assert "Vancomycin: 31.2" in evidence
+    assert "Magnesium: 1.6" in evidence
+
+
+def test_recent_evidence_ranked_by_known_time():
+    """protects=under budget pressure the newest knowledge wins: a result known at T-00:30 outranks one known at
+    T-01:30 whatever their draw times; fails_when=ranking uses event_time and the T-26:00 draw is omitted."""
+    result = render(_late_results(), total=LATE_RESULTS_ONE_LAB, current_state=300, trends=60, notes=120, past_admissions=90)
+    labs = _section(result.text, "RECENT EVIDENCE")
+    assert "Vancomycin: 31.2" in labs
+    assert "Magnesium: 1.6" not in labs
+
+
+def test_prescription_planned_start_rendered():
+    """protects=an order known before its start says when it starts (audit I4); fails_when=an antibiotic ordered
+    T-02:00 to start T+02:00 reads as given at T-02:00."""
+    window = make_window({Domain.MEDICATION_ORDERS: [
+        row("prescriptions", 1, AT - 2 * H, "Ceftriaxone", drug="Ceftriaxone", starttime=AT + 2 * H),
+    ]})
+    assert re.search(r"T-02:00 Ceftriaxone[^\n]*starts T\+02:00", _section(render(window).text, "RECENT EVIDENCE"))
+
+
+def _standing_orders():
+    """Day-1 antibiotic still active at T, a stopped one, a diluent; all ordered before the 24 h lookback."""
+    rx = lambda n, drug, **extra: row("prescriptions", n, AT - 3 * D, drug, drug=drug, dose_val_rx="1",
+                                      dose_unit_rx="g", route="IV", starttime=AT - 3 * D, **extra)
+    return make_window({Domain.MEDICATION_ORDERS: [
+        rx(1, "Ceftriaxone", is_truncated=True),
+        rx(2, "Vancomycin", stoptime=AT - 2 * D),
+        rx(3, "Sodium Chloride 0.9%", drug_type="BASE", is_truncated=True),
+    ]})
+
+
+def test_active_orders_in_current_state():
+    """protects=a standing prescription ordered before the lookback is shown while active (audit I5);
+    fails_when=a day-1 antibiotic still running at T is rendered nowhere, or a stopped order or diluent is listed
+    as active."""
+    current = _section(render(_standing_orders()).text, "CURRENT STATE")
+    assert re.search(r"since T-3d 00:00 Ceftriaxone: 1 g, IV[^\n]*ONGOING AT WINDOW END", current)
+    assert "Vancomycin" not in current
+    assert "Sodium Chloride" not in current
+
+
+def test_celsius_temperature_is_core():
+    """protects=a stay charting temperature only in Celsius shows it (audit I6); fails_when=Temperature reads
+    NOT RECORDED while 223762 values exist."""
+    window = make_window({Domain.CHARTED_OBSERVATIONS: [
+        row("chartevents", 1, AT - H, "Temperature Celsius", itemid=223762, value="38.4", valuenum=38.4, valueuom="°C"),
+    ]})
+    assert re.search(r"Temperature: 38\.4 °C", _section(render(window).text, "CURRENT STATE"))

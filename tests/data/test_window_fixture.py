@@ -7,12 +7,13 @@ import pytest
 
 from argus.data import DecisionAction, DecisionCategory, Domain, SnapshotEngine
 from argus.data.domains import ACTION, AVAILABLE_TIME, EVENT_TIME, SOURCE_ROW, SOURCE_TABLE
-from conftest import AT, HOUR, MINUTE, SUBJECT, WINDOW, WINDOW_START, Kind
+from conftest import AT, FUTURE_START_ORDERED, HOUR, MINUTE, SUBJECT, WINDOW, WINDOW_START, Kind
 
 A = DecisionAction
 EXPECTED = {
     DecisionCategory.MEDICATION: {
         ("prescriptions", 0, A.ORDER, AT),  # boundary row: poe ordertime == AT
+        ("prescriptions", 3, A.ORDER, FUTURE_START_ORDERED),  # starts after AT (audit I4)
         ("inputevents", 3, A.START, WINDOW_START + HOUR),
         ("inputevents", 4, A.CHANGE, WINDOW_START + 2 * HOUR),
         ("inputevents", 4, A.STOP, WINDOW_START + 3 * HOUR),

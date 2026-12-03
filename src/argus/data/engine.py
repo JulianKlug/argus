@@ -57,10 +57,10 @@ class SnapshotEngine:
 
         # Domain frame = concatenation of its tables' visible rows, then split by period.
         current, past = {}, {}
-        admittime = encounter.admission["admittime"]
+        admittime, edregtime = encounter.admission["admittime"], encounter.admission["edregtime"]
         for domain in Domain:
             frame = self._domain_frame(timeline, domain)
-            current[domain], past[domain] = timeline.split(frame, admittime)
+            current[domain], past[domain] = timeline.split(frame, admittime, edregtime)
 
         return PatientSnapshot(
             subject_id=subject_id,

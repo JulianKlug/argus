@@ -215,6 +215,13 @@ class LlmClient:
     def _usage(self, result: BackendResult, latency_s: float) -> Usage:
         backend = self._agent.backend
         priced = result.gpu_s is not None and backend.gpu_cost_per_s is not None
+
+        # One cost method across arms: completion tokens include reasoning on both adapters.
+        estimate = None
+        if backend.prefill_tok_s is not None:
+            estimate = result.prompt_tokens / backend.prefill_tok_s + result.completion_tokens / backend.decode_tok_s
+        estimate_priced = estimate is not None and backend.gpu_cost_per_s is not None
+
         return Usage(
             prompt_tokens=result.prompt_tokens,
             completion_tokens=result.completion_tokens,
@@ -224,7 +231,9 @@ class LlmClient:
             load_s=result.load_s,
             gpu_s=result.gpu_s,
             cost=result.gpu_s * backend.gpu_cost_per_s if priced else None,
-            currency=backend.currency if priced else None,
+            currency=backend.currency if priced or estimate_priced else None,
+            gpu_s_estimate=estimate,
+            cost_estimate=estimate * backend.gpu_cost_per_s if estimate_priced else None,
         )
 
 

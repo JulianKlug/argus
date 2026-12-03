@@ -82,9 +82,11 @@ class Usage:
     latency_s: float
     queue_s: float | None
     load_s: float | None
-    gpu_s: float | None
+    gpu_s: float | None                 # measured; null when the backend reports no timings (/v1)
     cost: float | None
     currency: str | None
+    gpu_s_estimate: float | None        # from token counts and configured rates, every backend (audit I7)
+    cost_estimate: float | None
 
 
 @dataclass(frozen=True)

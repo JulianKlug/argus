@@ -205,7 +205,7 @@ def _core_presence(window) -> dict:
     for variable in _config.core_variables:
         domain = Domain.CHARTED_OBSERVATIONS if variable.table == "chartevents" else Domain.LABS
         frame = window.snapshot.current.get(domain)
-        rows = frame[(frame[SOURCE_TABLE] == variable.table) & (frame["itemid"] == variable.itemid).fillna(False)]
+        rows = frame[(frame[SOURCE_TABLE] == variable.table) & frame["itemid"].isin(variable.itemids)]
         result[variable.label] = bool((~rows[IS_PENDING].astype(bool)).any())
     return result
 

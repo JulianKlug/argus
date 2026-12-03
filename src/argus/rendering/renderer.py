@@ -22,7 +22,7 @@ import pandas as pd
 from argus.data import DecisionCategory, DecisionWindow, Domain
 from argus.data.catalog import POE_KEY_SEPARATOR
 from argus.data.domains import (
-    ACTION, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, LABEL, ORDER_ROW, ORDER_TABLE, SOURCE_ROW, SOURCE_TABLE,
+    ACTION, AVAILABLE_TIME, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, LABEL, ORDER_ROW, ORDER_TABLE, SOURCE_ROW, SOURCE_TABLE,
     STAY_ID, DecisionAction,
 )
 from argus.rendering import escape, format, timefmt
@@ -60,8 +60,13 @@ _OVERFLOW_ORDER = (
 )
 _QUOTA_SECTIONS = (Section.CURRENT_STATE, Section.TRENDS, Section.NOTES, Section.PAST_ADMISSIONS)
 
-# Current-state domain orders (spec): ongoing intervals, then pending tests.
+# Current-state domain orders (spec): ongoing intervals, active orders, then pending tests.
 _ONGOING_DOMAINS = (Domain.INPUTS, Domain.MEDICATION_ADMINISTRATIONS, Domain.PROCEDURES)
+
+# Active orders (audit I5): prescriptions whose stoptime is after `at` (D1 withholds it, flags is_truncated), at any
+# age. Diluents (BASE) are noise; pharmacy rows duplicate prescriptions; a null stoptime is an unknown end, not active.
+_PRESCRIPTIONS = "prescriptions"
+_BASE_DRUG_TYPE = "BASE"
 _PENDING_DOMAINS = (Domain.LABS, Domain.MICROBIOLOGY)
 _CORE_DOMAINS = {"chartevents": Domain.CHARTED_OBSERVATIONS, "labevents": Domain.LABS}
 
@@ -359,18 +364,28 @@ class _Render:
     # ── 3. current state ──────────────────────────────────────────────────
 
     def _current_state(self) -> list[Item]:
-        """Core variables (latest value or NOT RECORDED), ongoing intervals, pending tests."""
+        """Core variables (latest value or NOT RECORDED), ongoing intervals, active orders, pending tests."""
         items = [self._core_item(variable) for variable in self._config.core_variables]
 
-        for domains, flag, render, status in (
-            (_ONGOING_DOMAINS, IS_TRUNCATED, format.ongoing, format.ONGOING),
-            (_PENDING_DOMAINS, IS_PENDING, format.pending, format.PENDING),
-        ):
-            for domain in domains:
-                frame = self._frames.current[domain]
-                for row in _records(frame[frame[flag].astype(bool)]):
-                    items.append(self._owned_item(row, Section.CURRENT_STATE, render, status))
+        ongoing = [row for domain in _ONGOING_DOMAINS for row in self._flagged(domain, IS_TRUNCATED)]
+        ongoing += self._active_orders()
+        items += [self._owned_item(row, Section.CURRENT_STATE, format.ongoing, format.ONGOING) for row in ongoing]
+
+        pending = [row for domain in _PENDING_DOMAINS for row in self._flagged(domain, IS_PENDING)]
+        items += [self._owned_item(row, Section.CURRENT_STATE, format.pending, format.PENDING) for row in pending]
         return items
+
+    def _flagged(self, domain: Domain, flag: str) -> list[dict]:
+        frame = self._frames.current[domain]
+        return _records(frame[frame[flag].astype(bool)])
+
+    def _active_orders(self) -> list[dict]:
+        """Prescriptions running past `at`, e.g. a day-1 antibiotic, whatever their age."""
+        frame = self._frames.current[Domain.MEDICATION_ORDERS]
+        active = frame[IS_TRUNCATED].astype(bool) & (frame[SOURCE_TABLE] == _PRESCRIPTIONS)
+        if "drug_type" in frame:
+            active &= (frame["drug_type"] != _BASE_DRUG_TYPE).fillna(True)
+        return _records(frame[active])
 
     def _core_item(self, variable: CoreVariable) -> Item:
         observed = self._core_rows(variable)
@@ -395,7 +410,7 @@ class _Render:
 
     def _core_rows(self, variable: CoreVariable) -> pd.DataFrame:
         frame = self._frames.current[_CORE_DOMAINS[variable.table]]
-        return frame[(frame[SOURCE_TABLE] == variable.table) & (frame["itemid"] == variable.itemid).fillna(False)]
+        return frame[(frame[SOURCE_TABLE] == variable.table) & frame["itemid"].isin(variable.itemids)]
 
     def _citations(self, source: SourceRow) -> list[str]:
         """Decision refs of a decision-owned row, else its record ref."""
@@ -442,12 +457,14 @@ class _Render:
     # ── 5. recent evidence ────────────────────────────────────────────────
 
     def _recent_evidence(self) -> list[Item]:
-        """Unowned current records in the lookback; in-window first, domain priority, newest first."""
+        """Unowned current records known in the lookback; in-window first, domain priority, newest known first.
+        Known time, not event time: a culture drawn T-30:00 and resulted T-01:00 is recent evidence."""
         lower = self._at - self._config.recent_lookback
         candidates = []
         for rank, domain in enumerate(self._config.recent_domain_priority):
             frame = self._frames.current[domain]
-            frame = frame[(frame[EVENT_TIME] > lower) & (frame[EVENT_TIME] <= self._at)]
+            known = _known(frame)
+            frame = frame[(known > lower) & (known <= self._at)]
             rows = _records(frame)
             if domain is Domain.ORDERS:
                 rows = self._orders(rows)
@@ -519,8 +536,9 @@ class _Render:
                     lines += [INDENT + line for line in child_lines.all()]
 
             time = pd.Timestamp(row[EVENT_TIME])
-            in_window = time > self._start
-            selection = (not in_window, rank, -time.value, row[SOURCE_TABLE], row[SOURCE_ROW])
+            known = max(time, pd.Timestamp(row[AVAILABLE_TIME])) if format.present(row.get(AVAILABLE_TIME)) else time
+            in_window = known > self._start
+            selection = (not in_window, rank, -known.value, row[SOURCE_TABLE], row[SOURCE_ROW])
             display = (rank, time, row[SOURCE_TABLE], row[SOURCE_ROW])
             domain = self._config.recent_domain_priority[rank]
             result.append((selection, Item(("\n".join(lines),), display, domain)))
@@ -619,6 +637,13 @@ class _Render:
 
 def _sorted(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.sort_values(_SORT_KEYS, kind="mergesort").reset_index(drop=True)
+
+
+def _known(frame: pd.DataFrame) -> pd.Series:
+    """When each record became known: max(event_time, available_time), event_time if availability is missing."""
+    if AVAILABLE_TIME not in frame:
+        return frame[EVENT_TIME]
+    return frame[[EVENT_TIME, AVAILABLE_TIME]].max(axis=1)
 
 
 def _records(frame: pd.DataFrame) -> list[dict]:
