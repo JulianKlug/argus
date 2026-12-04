@@ -1,6 +1,8 @@
 """Real MIMIC-IV store: leak properties, monotonicity, split, latency (criteria 10-13).
 
-Run: ARGUS_STORE_DIR=/mnt/data1/klug/argus/mimiciv_3.1 uv run pytest -m real_data -s tests/data
+Run: ARGUS_STORE_DIR=/mnt/data1/klug/argus/mimiciv_3.1 ARGUS_COHORT_DIR=<restricted>/cohort \
+     uv run pytest -m real_data -s tests/data
+Samples development-cohort subjects only (D6); fails without the development manifest.
 """
 
 import os
@@ -14,6 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from argus.cohort import development_subjects
 from argus.data import AmbiguousEncounterError, Domain, EdModule, NotInIcuStayError, PatientSnapshot, SnapshotEngine
 from argus.data.domains import (
     AVAILABLE_TIME, ED_STAY_ID, EVENT_TIME, HADM_ID, IS_PENDING, IS_TRUNCATED, SOURCE_ROW, SOURCE_TABLE, STAY_ID,
@@ -22,6 +25,7 @@ from argus.data.encounters import select_admission_ed
 from conftest import SCHEDULED_TIMES
 
 STORE_ENV = "ARGUS_STORE_DIR"
+COHORT_ENV = "ARGUS_COHORT_DIR"
 SEED = 20261023
 SAMPLE_SIZE = 200
 MONOTONIC_SUBJECTS = 50
@@ -43,13 +47,22 @@ class _Stay:
     outtime: pd.Timestamp
 
 
+def development() -> frozenset[int]:
+    """Development-cohort subjects: the only real subjects tests may sample after D6 (no whole-store fallback)."""
+    cohort = os.environ.get(COHORT_ENV)
+    if not cohort:
+        pytest.fail(f"{COHORT_ENV} unset: real-data tests sample development subjects only (D6)")
+    return development_subjects(Path(cohort))
+
+
 def _stays(store_dir: Path) -> list[_Stay]:
-    """All ICU stays, in stay_id order (deterministic sampling)."""
+    """ICU stays of development subjects, in stay_id order (deterministic sampling)."""
     rows = duckdb.sql(
         f"SELECT subject_id, intime, outtime FROM '{store_dir}/icu/icustays.parquet' "
         f"WHERE outtime > intime ORDER BY stay_id"
     ).fetchall()
-    return [_Stay(s, pd.Timestamp(i), pd.Timestamp(o)) for s, i, o in rows]
+    subjects = development()
+    return [_Stay(s, pd.Timestamp(i), pd.Timestamp(o)) for s, i, o in rows if s in subjects]
 
 
 def _instant(stay: _Stay, fraction: float) -> pd.Timestamp:

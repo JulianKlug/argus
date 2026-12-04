@@ -2,9 +2,12 @@
 
 SnapshotEngine.get_window() and D4 tokenizers only: no inference. Prints aggregates only:
 no patient text, no identifiers. The sampled subject list goes to a local file outside the repo
-so D6 can exclude these patients from the validation draw.
+so D6 can exclude these patients from the validation draw. Every candidate subject is exported before any
+window is built, so an interrupted run still leaves a complete record.
 
-    ARGUS_STORE_DIR=/path/to/store uv run python scripts/measure_rendering.py \
+After D6 only development-cohort subjects are sampled (spec_cohort.md, "Real-data runs after D6"):
+
+    ARGUS_STORE_DIR=/path/to/store ARGUS_COHORT_DIR=/restricted/cohort uv run python scripts/measure_rendering.py \
         --subjects-out /outside/repo/d5_subjects.json --out /tmp/d5_aggregates.json
 
 D10 (docs/spec_ed.md): `--ed-linked-only --exposure-source D10` samples only ICU stays with a qualifying ED
@@ -36,6 +39,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from argus.cohort import development_subjects
 from argus.data import AmbiguousEncounterError, DecisionCategory, Domain, NotInIcuStayError, SnapshotEngine
 from argus.data.domains import EVENT_TIME, IS_PENDING, SOURCE_ROW, SOURCE_TABLE
 from argus.data.encounters import select_admission_ed
@@ -53,6 +57,7 @@ from argus.rendering.types import OPTIONAL_SECTIONS, SourceRow
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STORE_ENV = "ARGUS_STORE_DIR"
+COHORT_ENV = "ARGUS_COHORT_DIR"  # holds development.json (D6)
 SEED = 20261116
 RANDOM_WINDOWS = 200
 HEAVY_WINDOWS = 50
@@ -98,11 +103,13 @@ def tokenizers(names: tuple[str, ...]) -> tuple[dict, dict]:
     return counters, digests
 
 
-def stays(store: Path, sampling: Sampling) -> list[tuple[int, pd.Timestamp, pd.Timestamp]]:
+def stays(store: Path, sampling: Sampling, subjects: frozenset[int]) -> list[tuple[int, pd.Timestamp, pd.Timestamp]]:
+    """ICU stays of development `subjects`, in stay_id order."""
     rows = duckdb.sql(
         f"SELECT subject_id, hadm_id, intime, outtime FROM '{store}/icu/icustays.parquet' "
         f"WHERE outtime > intime ORDER BY stay_id"
     ).fetchall()
+    rows = [row for row in rows if row[0] in subjects]
     if sampling is Sampling.ED_LINKED:
         edstays = duckdb.sql(f"SELECT subject_id, hadm_id, stay_id, intime, outtime FROM '{store}/ed/edstays.parquet'").df()
         by_hadm = {hadm: group for hadm, group in edstays.dropna(subset=["hadm_id"]).groupby("hadm_id")}
@@ -340,12 +347,26 @@ def main() -> None:
         sys.exit(f"{STORE_ENV} unset")
     if args.subjects_out.resolve().is_relative_to(REPO_ROOT):
         sys.exit("--subjects-out must be outside the repository")
+    cohort = os.environ.get(COHORT_ENV)
+    if not cohort:
+        sys.exit(f"{COHORT_ENV} unset: after D6 only development subjects may be sampled")
 
     config = load_config()
     _, digests = tokenizers(config.tokenizers)
-    all_stays = stays(Path(store), Sampling.ED_LINKED if args.ed_linked_only else Sampling.ALL_STAYS)
+    sampling = Sampling.ED_LINKED if args.ed_linked_only else Sampling.ALL_STAYS
+    all_stays = stays(Path(store), sampling, development_subjects(Path(cohort)))
     random_pool = candidates(all_stays, random.Random(args.seed), max(RANDOM_CANDIDATES, args.random))
     heavy_pool = candidates(all_stays, random.Random(args.seed + 1), args.candidates)
+    store_manifest = Path(store) / "manifest.json"
+    manifest_sha256 = hashlib.sha256(store_manifest.read_bytes()).hexdigest()
+
+    # Validation hygiene: every candidate is exported before processing, ranked or not.
+    subjects = sorted({s for s, _ in random_pool} | {s for s, _ in heavy_pool})
+    ExposureFile(
+        source=ExposureSource(args.exposure_source), seed=args.seed, config_digest=config.digest(),
+        store_manifest_sha256=manifest_sha256, subject_ids=tuple(subjects),
+    ).write(args.subjects_out)
+    print(f"{len(subjects)} candidate subjects -> {args.subjects_out}", file=sys.stderr)
 
     with ProcessPoolExecutor(args.workers, initializer=_init, initargs=(store,)) as pool:
         random_results = [r for r in pool.map(measure, random_pool, chunksize=4) if r is not None][: args.random]
@@ -360,8 +381,6 @@ def main() -> None:
         print(f"heavy: {len(heavy_results)} windows", file=sys.stderr)
 
     names = config.tokenizers
-    store_manifest = Path(store) / "manifest.json"
-    manifest_sha256 = hashlib.sha256(store_manifest.read_bytes()).hexdigest()
     report = {
         "command": " ".join(["scripts/measure_rendering.py", *sys.argv[1:]]),
         "seed": args.seed,
@@ -375,14 +394,7 @@ def main() -> None:
         "heavy_volume_threshold": ranked[args.heavy - 1][0] if len(ranked) >= args.heavy else None,
     }
     args.out.write_text(json.dumps(report, indent=1, sort_keys=True))
-
-    # Validation hygiene: every candidate subject that may have been measured.
-    subjects = sorted({s for s, _ in random_pool} | {s for s, _ in heavy})
-    ExposureFile(
-        source=ExposureSource(args.exposure_source), seed=args.seed, config_digest=config.digest(),
-        store_manifest_sha256=manifest_sha256, subject_ids=tuple(subjects),
-    ).write(args.subjects_out)
-    print(f"aggregates -> {args.out}; {len(subjects)} subjects -> {args.subjects_out}", file=sys.stderr)
+    print(f"aggregates -> {args.out}", file=sys.stderr)
 
 
 if __name__ == "__main__":
