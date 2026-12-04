@@ -1,9 +1,9 @@
 """MIMIC-IV-ED compatibility audit and D6 coverage (docs/spec_ed.md), aggregate counts only, no LLM.
 
-    store ─► ED/hospital linkage audit ─► per ICU stay: D6 base criteria, shared ED linkage, admission context
+    store ─► ED/hospital linkage audit ─► per ICU stay: argus.cohort.eligibility (the D6 sampling frame itself)
           ─► docs/ed_coverage.md (counts < 10 suppressed; no patient-level output)
 
-Linkage and chief-complaint usability come from argus.data.encounters (the helpers D1 and D6 call).
+Eligibility and formatting come from argus.cohort, so this report and the D6 frame cannot diverge.
 
 Usage:
     ARGUS_STORE_DIR=<store> uv run python scripts/measure_ed_coverage.py [--out docs/ed_coverage.md]
@@ -17,25 +17,24 @@ from datetime import date
 from pathlib import Path
 
 import duckdb
-import numpy as np
 import pandas as pd
 
+from argus.cohort import load_config
+from argus.cohort.eligibility import attrition, excluded_by_duration_only, per_stay
+from argus.cohort.report import MIN_CELL, cell, categories, direct_admission_markdown, quantiles, share, table
+from argus.cohort.source import CohortSource
 from argus.data.encounters import (
     CHIEF_COMPLAINT_PLACEHOLDERS, ED_ICU_OVERLAP_TOLERANCE, LINKAGE_RULES_FIXED_ON, is_usable_chief_complaint,
-    qualifying_encounters, select_admission_ed, valid_chronology,
+    valid_chronology,
 )
 
 STORE_ENV = "ARGUS_STORE_DIR"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = REPO_ROOT / "docs" / "ed_coverage.md"
 
-MIN_CELL = 10  # disclosure control: smaller counts reported as "<10"
-MIN_AGE = 18  # D6 base criteria (spec_cohort.md)
-MIN_ICU_DURATION = pd.Timedelta(hours=6)
 TRIAGE_VITALS = ("temperature", "heartrate", "resprate", "o2sat", "sbp", "dbp")
 ED_CHILD_TABLES = ("triage", "vitalsign", "medrecon", "pyxis", "diagnosis")
 TIMED_CHILD_TABLES = ("vitalsign", "medrecon", "pyxis")
-TOP_CATEGORIES = 12
 
 # ED departure minus ICU admission, for linked same-admission stays leaving after ICU admission.
 OVERLAP_BUCKETS = (
@@ -70,46 +69,6 @@ def load(store: Path) -> dict[str, pd.DataFrame]:
         timed = "charttime" if table in TIMED_CHILD_TABLES else "NULL::TIMESTAMP AS charttime"
         frames[f"{table}_rows"] = _read(store, f"ed/{table}", f"subject_id, stay_id, {timed}")
     return frames
-
-
-# ── formatting ────────────────────────────────────────────────────────────
-
-
-def cell(count: int) -> str:
-    return f"<{MIN_CELL}" if 0 < count < MIN_CELL else f"{count:,}"
-
-
-def share(count: int, total: int) -> str:
-    if total == 0:
-        return "n/a"
-    if 0 < count < MIN_CELL:
-        return f"<{MIN_CELL}"
-    return f"{count:,} ({100 * count / total:.1f}%)"
-
-
-def quantiles(values: pd.Series, unit: pd.Timedelta | None = None) -> str:
-    """'median [IQR]' over at least MIN_CELL values."""
-    values = values.dropna()
-    if len(values) < MIN_CELL:
-        return f"n<{MIN_CELL}"
-    if unit is not None:
-        values = values / unit
-    q1, median, q3 = np.percentile(values.astype(float), [25, 50, 75])
-    return f"{median:.1f} [{q1:.1f}-{q3:.1f}] (n={len(values):,})"
-
-
-def table(header: list[str], rows: list[list[str]]) -> list[str]:
-    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
-    return lines + ["| " + " | ".join(row) + " |" for row in rows]
-
-
-def categories(values: pd.Series) -> str:
-    """Top categories with suppressed small cells, e.g. 'MICU 4,512; SICU 2,001; other 300'."""
-    counts = values.fillna("missing").value_counts()
-    top = counts.head(TOP_CATEGORIES)
-    parts = [f"{name} {cell(count)}" for name, count in top.items() if count >= MIN_CELL]
-    rest = int(counts.sum() - top[top >= MIN_CELL].sum())
-    return "; ".join(parts + ([f"other {cell(rest)}"] if rest else []))
 
 
 # ── audit ─────────────────────────────────────────────────────────────────
@@ -234,88 +193,6 @@ def placeholder_audit(triage: pd.DataFrame) -> list[str]:
     ] + table(["Whole complaint", "Rows"], rows) + [""]
 
 
-# ── per ICU stay ──────────────────────────────────────────────────────────
-
-
-def per_stay(f: dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """One row per ICU stay: D6 base criteria, shared ED linkage, admission context of the linked ED stay."""
-    icu = f["icustays"].merge(f["patients"], on="subject_id", how="left")
-    icu = icu.merge(
-        f["admissions"][["hadm_id", "admittime", "dischtime", "admission_type", "edregtime"]], on="hadm_id", how="left",
-    )
-    icu["age"] = icu["anchor_age"] + (icu["intime"].dt.year - icu["anchor_year"])
-    icu["base"] = base_eligible(icu, f)
-
-    ed_by_hadm = {hadm: rows for hadm, rows in f["edstays"].dropna(subset=["hadm_id"]).groupby("hadm_id")}
-    triage = f["triage"].drop_duplicates("stay_id").set_index("stay_id")
-    present = {name: set(f[f"{name}_rows"]["stay_id"]) for name in ("vitalsign", "medrecon", "pyxis", "diagnosis")}
-
-    records = []
-    for stay in icu.itertuples():
-        candidates = ed_by_hadm.get(stay.hadm_id)
-        record = {"linked": candidates is not None, "late_departure": pd.NaT}
-        if candidates is None:
-            records.append(record)
-            continue
-
-        valid = candidates[valid_chronology(candidates)]
-        if not valid.empty:
-            record["late_departure"] = valid["outtime"].max() - stay.intime
-        qualifying = qualifying_encounters(candidates, stay.subject_id, stay.hadm_id, stay.intime)
-        record["multiple"] = len(qualifying) > 1
-        chosen = select_admission_ed(candidates, stay.subject_id, stay.hadm_id, stay.intime)
-        if chosen is None:
-            records.append(record)
-            continue
-
-        record |= {"qualifying": True, "ed_los": chosen.outtime - chosen.intime, "ed_to_icu": stay.intime - chosen.outtime}
-        if chosen.ed_stay_id in triage.index:
-            row = triage.loc[chosen.ed_stay_id]
-            record |= {
-                "triage": True,
-                "usable_complaint": is_usable_chief_complaint(row["chiefcomplaint"]),
-                "acuity": pd.notna(row["acuity"]),
-                "any_vital": any(pd.notna(row[c]) for c in TRIAGE_VITALS),
-                "all_vitals": all(pd.notna(row[c]) for c in TRIAGE_VITALS),
-            }
-        for name, stays in present.items():
-            record[name] = chosen.ed_stay_id in stays
-        records.append(record)
-
-    flags = pd.DataFrame(records, index=icu.index)
-    boolean = [c for c in flags.columns if c not in ("late_departure", "ed_los", "ed_to_icu")]
-    flags[boolean] = flags[boolean].fillna(False).astype(bool)
-    result = pd.concat([icu, flags], axis=1)
-    result["eligible"] = result["base"] & result["qualifying"] & result["usable_complaint"]
-    return result
-
-
-def base_eligible(icu: pd.DataFrame, f: dict[str, pd.DataFrame]) -> pd.Series:
-    """D6 criteria other than ED (spec_cohort.md); D6 owns the final definition."""
-    ids = icu["subject_id"].notna() & icu["hadm_id"].notna() & icu["stay_id"].notna()
-    times = icu["intime"].notna() & icu["outtime"].notna() & (icu["outtime"] > icu["intime"])
-    duration = (icu["outtime"] - icu["intime"]) >= MIN_ICU_DURATION
-    contained = (icu["admittime"] <= icu["intime"]) & (icu["outtime"] <= icu["dischtime"])
-    demographics = icu["anchor_age"].notna() & icu["anchor_year"].notna() & icu["anchor_year_group"].notna()
-    adult = icu["age"] >= MIN_AGE
-    return (ids & times & duration & contained & demographics & adult & ~ambiguous(icu, f)).fillna(False).astype(bool)
-
-
-def ambiguous(icu: pd.DataFrame, f: dict[str, pd.DataFrame]) -> pd.Series:
-    """ICU stay overlapping another ICU stay, or intersecting more than one admission of the subject."""
-    stays = icu[["subject_id", "stay_id", "intime", "outtime"]]
-    pairs = stays.merge(stays, on="subject_id", suffixes=("", "_o"))
-    pairs = pairs[(pairs["stay_id"] != pairs["stay_id_o"]) & (pairs["intime"] < pairs["outtime_o"])
-                  & (pairs["intime_o"] < pairs["outtime"])]
-    overlapping = icu["stay_id"].isin(pairs["stay_id"])
-
-    admissions = f["admissions"][["subject_id", "hadm_id", "admittime", "dischtime"]]
-    joined = stays.merge(admissions, on="subject_id")
-    joined = joined[(joined["admittime"] < joined["outtime"]) & (joined["intime"] < joined["dischtime"])]
-    multiple = joined.groupby("stay_id")["hadm_id"].nunique()
-    return overlapping | icu["stay_id"].isin(multiple[multiple > 1].index)
-
-
 def excluded_encounters(f: dict[str, pd.DataFrame], stays: pd.DataFrame) -> list[str]:
     """Integration report: ED stays D1 keeps out of every snapshot of an eligible-base ICU stay (spec table)."""
     base = stays[stays["base"]]
@@ -344,6 +221,7 @@ COVERAGE_ROWS = (
     ("Matching ED encounter (same subject + hadm)", "linked", "Linkage coverage"),
     ("Qualifying ED chronology", "qualifying", "Temporal consistency"),
     ("Usable chief complaint", "usable_complaint", "Admission-context coverage"),
+    ("ED departure equals ICU admission", "direct", "Direct admission"),
     ("Triage acuity present", "acuity", "Additional context"),
     ("Any triage vital sign present", "any_vital", "Observation completeness"),
     ("All six triage vital signs present", "all_vitals", "Observation completeness"),
@@ -370,10 +248,18 @@ def coverage(stays: pd.DataFrame) -> list[str]:
     return lines + table(["Measure", "ICU stays", "Patients", "Purpose"], rows) + [""]
 
 
+def attrition_table(stays: pd.DataFrame) -> list[str]:
+    """Sequential D6 attrition, and patients lost to the minimum ICU duration alone."""
+    rows = [[a.label, cell(a.stays), cell(a.patients)] for a in attrition(stays)]
+    return ["## D6 attrition", ""] + table(["Criterion", "ICU stays", "Patients"], rows) + [
+        "", f"Patients excluded solely by the minimum ICU duration: {cell(excluded_by_duration_only(stays))}.", "",
+    ]
+
+
 def characterisation(stays: pd.DataFrame) -> list[str]:
     """Selection effects: eligible vs base-eligible without a qualifying ED encounter."""
     base = stays[stays["base"]]
-    groups = {"ED-eligible": base[base["eligible"]], "Base, no qualifying ED context": base[~base["eligible"]]}
+    groups = {"ED-eligible": base[base["eligible"]], "Base, excluded by ED criteria": base[~base["eligible"]]}
     hour = pd.Timedelta(hours=1)
     rows = [
         ["ICU stays", *(cell(len(g)) for g in groups.values())],
@@ -383,7 +269,10 @@ def characterisation(stays: pd.DataFrame) -> list[str]:
         ["Sex", *(categories(g["gender"]) for g in groups.values())],
         ["ICU type", *(categories(g["first_careunit"]) for g in groups.values())],
         ["Admission type", *(categories(g["admission_type"]) for g in groups.values())],
-        ["Care era (anchor_year_group)", *(categories(g["anchor_year_group"]) for g in groups.values())],
+        ["Care era (D1 care_years at ICU admission)", *(categories(g["care_era"]) for g in groups.values())],
+        ["ICU length of stay, h", *(quantiles(g["outtime"] - g["intime"], hour) for g in groups.values())],
+        ["Hospital mortality (aggregate)",
+         *(share(int((g["hospital_expire_flag"] == 1).sum()), len(g)) for g in groups.values())],
     ]
     return ["## Characterisation", ""] + table(["", *groups], rows) + [""]
 
@@ -398,7 +287,8 @@ def main() -> None:
         sys.exit(f"{STORE_ENV} unset")
 
     frames = load(Path(store))
-    stays = per_stay(frames)
+    source = CohortSource(Path(store))
+    stays = per_stay(source.frames(), load_config(), source.ed_presence())
     lines = [
         "# MIMIC-IV-ED coverage (D10)",
         "",
@@ -409,6 +299,8 @@ def main() -> None:
         *overlap_distribution(stays[stays["base"]]),
         *placeholder_audit(frames["triage"]),
         *coverage(stays),
+        *attrition_table(stays),
+        *direct_admission_markdown(stays[stays["base"]]),
         *characterisation(stays),
         *excluded_encounters(frames, stays),
     ]
