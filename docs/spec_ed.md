@@ -17,7 +17,7 @@ MIMIC-IV-ED provides structured information about the initial clinical presentat
 
 D10 integrates this information into the existing D1 snapshot and D5 rendering pipeline without introducing a separate clinical data access mechanism.
 
-D10 also establishes the admission-context eligibility requirements for D6. Both development and validation cohorts are restricted to patients with documented ED admission context.
+D10 also establishes the admission-context eligibility requirements for D6. Both development and validation cohorts are restricted to patients transferred directly from the ED to the ICU with documented ED admission context (`spec_cohort.md`).
 
 ### Dependencies
 
@@ -791,6 +791,9 @@ A patient is eligible for the primary cohorts only if the selected ICU stay has:
 - A qualifying ED encounter linked to the same hospital admission.
 - ED departure before or at ICU admission.
 - A usable, documented chief complaint.
+- Direct transfer: ICU admission at exactly the ED departure of the selected encounter (D6 criterion, `spec_cohort.md`).
+
+The encounter is selected by `select_admission_ed` first; the chief complaint and direct transfer are then checked on that encounter only, without fallback.
 
 ED diagnoses, medication reconciliation and complete vital signs are not mandatory.
 
@@ -815,6 +818,8 @@ Report both patient-level and ICU-stay-level counts.
 | Matching ED encounter | Linkage coverage |
 | Qualifying ED chronology | Temporal consistency |
 | Usable chief complaint | Admission-context coverage |
+| Direct ICU admission | D6 population (ED departure = ICU admission) |
+| Excluded solely by minimum ICU duration | D6 attrition |
 | Triage acuity present | Additional context availability |
 | Initial vital signs present | Observation completeness |
 | ED diagnosis present | Exploratory condition availability |
@@ -829,10 +834,12 @@ The coverage report also characterises:
 - Interval from ED departure to ICU admission.
 - ICU type.
 - Admission type.
-- Care era.
+- Care era, as D1 `care_years` at ICU admission.
 - Age and sex.
 
 Compare ED-linked and non-linked populations to identify selection effects.
+
+Eligibility comes from `argus.cohort.eligibility`, shared with D6; the script does not implement its own criteria.
 
 The final sample size and selection remain D6 responsibilities.
 
@@ -969,6 +976,8 @@ Aggregate-only automated coverage measurements do not constitute patient-specifi
 Patient-specific inspection, rendering measurements, debugging or clinical interpretation does.
 
 D6 consumes this exposure registry alongside the D5 exclusion file.
+
+Amendment (D6 review, 2026-12-04): the D10 rendering export (346 subjects) omits heavy-pool candidates whose windows were built to rank record volume. D6 reconstructs the full D10 candidate pool at the original code revision before the draw (`spec_cohort.md`, "Historical exposures").
 
 ## Acceptance Criteria
 
@@ -1133,7 +1142,7 @@ The retrospective extraction and diagnosis-enrichment experimentation may be imp
 - **Charting latency.** ED observations lack independent storage timestamps. Recorded charting time is an imperfect proxy for availability.
 - **Retrospective coding.** ED billing diagnoses cannot be assumed contemporaneous. They remain excluded from primary inputs.
 - **Coverage bias.** MIMIC-IV-ED covers a narrower period than MIMIC-IV. ED eligibility may alter the distribution of care eras and admission types.
-- **Admission pathway bias.** Restricting D6 to ED-linked patients excludes some postoperative, direct ICU and transferred patients.
+- **Admission pathway bias.** Restricting D6 to ED-linked patients excludes some postoperative, direct ICU and transferred patients. Requiring direct ED → ICU transfer further excludes ward deteriorations (about one third of ED-eligible patients).
 - **Cross-version compatibility.** Differences between dataset releases may result in unmatched identifiers or encounter boundaries.
 - **Administrative chronology.** ED departure and ICU admission timestamps may not precisely reflect clinical transfer times.
 - **Medication uncertainty.** Medication reconciliation and dispensing do not establish actual administration.
