@@ -15,6 +15,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -25,6 +26,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
+from argus.cohort.selection import PROVENANCE_NAME
 from argus.cohort.source import CohortSource
 from argus.cohort.storage import Overwrite, restricted_dir, write_restricted
 from argus.data.encounters import select_admission_ed
@@ -58,7 +60,6 @@ OUTPUT_NAMES = {
     ExposureSource.D10: "d10_subjects.json",
     ExposureSource.TESTS: "test_subjects.json",
 }
-PROVENANCE = "provenance.json"
 
 
 @dataclass(frozen=True)
@@ -188,7 +189,7 @@ def main() -> None:
         source.require_compatible(manifest)  # cohort-defining sources unchanged since the run
 
     out = restricted_dir(args.out)
-    targets = [out / name for name in OUTPUT_NAMES.values()] + [out / PROVENANCE]
+    targets = [out / name for name in OUTPUT_NAMES.values()] + [out / PROVENANCE_NAME]
     existing = [path.name for path in targets if path.exists()]
     if existing:
         sys.exit(f"refusing to overwrite {existing}")
@@ -204,14 +205,16 @@ def main() -> None:
     provenance = {}
     for result in results:
         name = result.exposure.source.value
-        result.exposure.write(out / OUTPUT_NAMES[result.exposure.source])
+        path = out / OUTPUT_NAMES[result.exposure.source]
+        result.exposure.write(path)
         provenance[name] = result.provenance | {
             "original_subjects": result.original, "reconstructed_subjects": result.reconstructed,
             "written_subjects": len(result.exposure.subject_ids),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),  # binds the verified file (build_cohort.py)
         }
         print(f"{name}: original {result.original}, reconstructed {result.reconstructed}, "
               f"written {len(result.exposure.subject_ids)}", file=sys.stderr)
-    write_restricted(out / PROVENANCE, json.dumps(provenance, indent=1, sort_keys=True).encode(), Overwrite.REFUSE)
+    write_restricted(out / PROVENANCE_NAME, json.dumps(provenance, indent=1, sort_keys=True).encode(), Overwrite.REFUSE)
 
 
 if __name__ == "__main__":

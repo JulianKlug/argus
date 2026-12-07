@@ -12,7 +12,9 @@ from enum import Enum
 from pathlib import Path
 
 from argus.cohort.errors import LockMismatchError
+from argus.cohort.manifest import CohortRole
 
+LOCK_PATH = Path(__file__).resolve().parents[3] / "docs" / "cohort_lock.md"
 ITEMS_HEADER = ("Item", "SHA256")
 AMENDMENTS_HEADING = "## Amendments"
 AMENDMENTS_HEADER = ("Date", "Reason", "Item", "Old digest", "New digest")
@@ -46,6 +48,11 @@ class CohortLock:
             if amendment.item == item and amendment.old == digest:
                 digest = amendment.new
         return digest
+
+
+def manifest_item(role: CohortRole) -> str:
+    """Lock item of a cohort manifest, e.g. 'validation manifest'."""
+    return f"{role.value} manifest"
 
 
 def render_lock(items: dict[str, str]) -> str:

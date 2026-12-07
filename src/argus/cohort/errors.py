@@ -35,3 +35,7 @@ class OutputPathError(CohortError):
 
 class AttestationError(CohortError):
     """Draw requested without the manual-inspection attestation."""
+
+
+class UnverifiedExposureError(CohortError):
+    """Mandatory exposure file mislabelled, or not the file whose reconstruction completeness was verified."""

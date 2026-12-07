@@ -44,7 +44,7 @@ def windows():
     stays = duckdb.sql(
         f"SELECT subject_id, intime, outtime FROM '{store}/icu/icustays.parquet' WHERE outtime > intime ORDER BY stay_id"
     ).fetchall()
-    subjects = development_subjects(Path(cohort))
+    subjects = development_subjects(Path(cohort), store)
     stays = [stay for stay in stays if stay[0] in subjects]
     rng = random.Random(SEED)
 

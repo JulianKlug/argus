@@ -354,7 +354,7 @@ def main() -> None:
     config = load_config()
     _, digests = tokenizers(config.tokenizers)
     sampling = Sampling.ED_LINKED if args.ed_linked_only else Sampling.ALL_STAYS
-    all_stays = stays(Path(store), sampling, development_subjects(Path(cohort)))
+    all_stays = stays(Path(store), sampling, development_subjects(Path(cohort), Path(store)))
     random_pool = candidates(all_stays, random.Random(args.seed), max(RANDOM_CANDIDATES, args.random))
     heavy_pool = candidates(all_stays, random.Random(args.seed + 1), args.candidates)
     store_manifest = Path(store) / "manifest.json"

@@ -1,7 +1,8 @@
 """D6 cohort build (docs/spec_cohort.md): eligibility, workload check, exposure exclusion, seeded draw, schedule.
 
     store ─► eligibility + workload ─► eligibility_report.json, docs/cohort_report.md      (--coverage-only stops)
-          ─► exposures (D5, D10, TESTS [, DEVELOPMENT]) + attestation ─► draw ─► schedule ─► validate
+          ─► exposures (D5, D10, TESTS [, DEVELOPMENT]), verified by provenance.json, + attestation
+          ─► draw ─► schedule ─► validate
           ─► docs/cohort_lock.md check ─► development.json, validation.json, cohort_report.json
 
 Patient-level files go to --out (outside the repository, 0700/0600); the console and docs get aggregates only.
@@ -26,11 +27,11 @@ from argus.cohort import (
     AttestationError, CohortError, CohortRole, assess_eligibility, load_config, select_cohorts, validate_manifest,
 )
 from argus.cohort.eligibility import EligibilityReport
-from argus.cohort.lock import LockState, check_lock, render_lock
+from argus.cohort.lock import LockState, check_lock, manifest_item, render_lock
 from argus.cohort.report import (
     MIN_CELL, cell, cohort_markdown, cohort_summary, eligibility_markdown, eligibility_summary, reproducibility,
 )
-from argus.cohort.selection import MANIFEST_NAMES, read_exclusions
+from argus.cohort.selection import MANIFEST_NAMES, PROVENANCE_NAME, read_exclusions, verify_exposures
 from argus.cohort.storage import Overwrite, restricted_dir, write_restricted
 from argus.exposure import ExposureError, ExposureSource
 
@@ -87,6 +88,7 @@ def run(store: Path, args: argparse.Namespace) -> None:
         return
 
     exclusions = _exclusion_files(args.exclusions)
+    verify_exposures(store, exclusions, frozenset(MANDATORY_EXPOSURES), args.exclusions / PROVENANCE_NAME)
     attestation = _attestation(args.attestation)
     development, validation = select_cohorts(store, config, tuple(exclusions.values()), eligibility)
     for manifest in (development, validation):
@@ -165,8 +167,8 @@ def _lock_items(config_digest: str, store_digest: str, exclusions: dict, develop
     items = {"config/cohort.toml": config_digest, "store manifest": store_digest}
     for source, path in exclusions.items():
         items[f"exposure {source.value}"] = hashlib.sha256(path.read_bytes()).hexdigest()
-    items[f"{CohortRole.DEVELOPMENT.value} manifest"] = development.digest()
-    items[f"{CohortRole.VALIDATION.value} manifest"] = validation.digest()
+    items[manifest_item(CohortRole.DEVELOPMENT)] = development.digest()
+    items[manifest_item(CohortRole.VALIDATION)] = validation.digest()
     return items
 
 

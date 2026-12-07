@@ -1,7 +1,10 @@
 """scripts/build_cohort.py end to end on the synthetic store: gates, lock, disclosure (spec_cohort.md "CLI")."""
 
 import argparse
+import hashlib
+import json
 import re
+import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -9,13 +12,17 @@ from pathlib import Path
 import pytest
 from cohort_store import FILLER_START, tables, write_store
 
-from argus.cohort import AttestationError, CohortError, LockMismatchError, assess_eligibility, select_cohorts
+from argus.cohort import (
+    AttestationError, CohortError, IncompatibleStoreError, LockMismatchError, assess_eligibility, development_subjects,
+    select_cohorts,
+)
 from argus.cohort.source import CohortSource
 from argus.exposure import ExposureFile, ExposureSource
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import build_cohort  # noqa: E402
 
+PROVENANCE = "provenance.json"  # written by scripts/reconstruct_exposure.py
 FILLER_ID = re.compile(rf"\b1[0-9]{{3}}\b")  # filler subject ids 1000-1149
 CONFIG_TOML = """[cohort]
 seed = {seed}
@@ -41,9 +48,19 @@ def paths(tmp_path, store):
     exposures = tmp_path / "exposure"
     for offset, (source, name) in enumerate(build_cohort.MANDATORY_EXPOSURES.items()):
         ExposureFile(source, 1, None, digest, (FILLER_START + offset,)).write(exposures / name)
+    _record_provenance(exposures)
     (tmp_path / "attestation.txt").write_text("No patient inspected outside registered exposures.")
     (tmp_path / "cohort.toml").write_text(CONFIG_TOML.format(seed=7))
     return tmp_path
+
+
+def _record_provenance(exposures: Path) -> None:
+    """Reconstruction provenance binding each mandatory file to its SHA256, as reconstruct_exposure.py writes it."""
+    record = {
+        source.value: {"sha256": hashlib.sha256((exposures / name).read_bytes()).hexdigest()}
+        for source, name in build_cohort.MANDATORY_EXPOSURES.items()
+    }
+    (exposures / PROVENANCE).write_text(json.dumps(record))
 
 
 def _args(paths: Path, **changes) -> argparse.Namespace:
@@ -134,3 +151,47 @@ def test_development_size_change_keeps_validation(tmp_path, store, config):
     _, large = select_cohorts(store, replace(config, development_size=90), (), eligibility)
 
     assert small.patients == large.patients
+
+
+def test_unverified_or_mislabelled_exposure_fails(paths, store):
+    """protects=acceptance 12 (review P1): a mandatory file without reconstruction provenance, changed after it,
+    or declaring another source stops the draw; fails_when=a structurally valid but empty or wrong file excludes
+    nobody; no_claim=correctness of the reconstruction itself (test_reconstruct)."""
+    exposures = paths / "exposure"
+    digest = CohortSource(store).manifest_digest()
+    d5 = exposures / build_cohort.MANDATORY_EXPOSURES[ExposureSource.D5]
+
+    (exposures / PROVENANCE).unlink()
+    with pytest.raises(CohortError):
+        build_cohort.run(store, _args(paths))
+
+    d5.unlink()
+    ExposureFile(ExposureSource.D5, 1, None, digest, ()).write(d5)
+    with pytest.raises(CohortError):
+        build_cohort.run(store, _args(paths))
+
+    d5.unlink()
+    ExposureFile(ExposureSource.TESTS, 1, None, digest, (FILLER_START,)).write(d5)
+    _record_provenance(exposures)
+    with pytest.raises(CohortError):
+        build_cohort.run(store, _args(paths))
+    assert not (paths / "restricted" / "validation.json").exists()
+
+
+def test_development_subjects_require_locked_manifest(paths, store, tmp_path_factory):
+    """protects=validation isolation after the draw (review P1): patient-level runs get development subjects only
+    from the locked manifest of a compatible store; fails_when=a stale or foreign development manifest, or another
+    store, is accepted; no_claim=—."""
+    build_cohort.run(store, _args(paths))
+    out, lock = paths / "restricted", paths / "cohort_lock.md"
+    assert len(development_subjects(out, store, lock)) == 50
+
+    other = tmp_path_factory.mktemp("other_store")
+    with pytest.raises(IncompatibleStoreError):
+        development_subjects(out, write_store(other, tables(151)), lock)
+
+    (paths / "cohort.toml").write_text(CONFIG_TOML.format(seed=8))
+    build_cohort.run(store, _args(paths, out=paths / "seed8", lock=paths / "lock8.md"))
+    shutil.copy(paths / "seed8" / "development.json", out / "development.json")
+    with pytest.raises(LockMismatchError):
+        development_subjects(out, store, lock)

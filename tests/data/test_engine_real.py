@@ -52,7 +52,7 @@ def development() -> frozenset[int]:
     cohort = os.environ.get(COHORT_ENV)
     if not cohort:
         pytest.fail(f"{COHORT_ENV} unset: real-data tests sample development subjects only (D6)")
-    return development_subjects(Path(cohort))
+    return development_subjects(Path(cohort), Path(os.environ[STORE_ENV]))
 
 
 def _stays(store_dir: Path) -> list[_Stay]:

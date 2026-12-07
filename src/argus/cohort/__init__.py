@@ -7,7 +7,7 @@ from argus.cohort.config import CohortConfig, IndexStay, load_config
 from argus.cohort.eligibility import EligibilityReport, assess_eligibility
 from argus.cohort.errors import (
     AttestationError, CohortConfigError, CohortError, IncompatibleStoreError, InsufficientEligibleError,
-    LockMismatchError, ManifestError, MissingEdTablesError, OutputPathError,
+    LockMismatchError, ManifestError, MissingEdTablesError, OutputPathError, UnverifiedExposureError,
 )
 from argus.cohort.manifest import CohortManifest, CohortPatient, CohortRole, WindowSpec, load_manifest
 from argus.cohort.schedule import schedule_windows
@@ -29,6 +29,7 @@ __all__ = [
     "ManifestError",
     "MissingEdTablesError",
     "OutputPathError",
+    "UnverifiedExposureError",
     "WindowSpec",
     "assess_eligibility",
     "development_subjects",

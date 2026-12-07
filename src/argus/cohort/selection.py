@@ -9,20 +9,44 @@ import pandas as pd
 
 from argus.cohort.config import CohortConfig
 from argus.cohort.eligibility import EligibilityReport, assess_eligibility
-from argus.cohort.errors import ManifestError
+from argus.cohort.errors import LockMismatchError, ManifestError, UnverifiedExposureError
+from argus.cohort.lock import LOCK_PATH, manifest_item, parse_lock
 from argus.cohort.manifest import CohortManifest, CohortPatient, CohortRole, load_manifest
 from argus.cohort.sampling import draw
 from argus.cohort.schedule import schedule_windows
 from argus.cohort.source import CohortSource
-from argus.exposure import ExposureFile, read_exposure
+from argus.exposure import ExposureFile, ExposureSource, read_exposure
 
 MANIFEST_NAMES = {CohortRole.DEVELOPMENT: "development.json", CohortRole.VALIDATION: "validation.json"}
+PROVENANCE_NAME = "provenance.json"  # scripts/reconstruct_exposure.py: {source: {"sha256": <verified file>, ...}}
 
 
 def exclusion_digest(exclusion_files: tuple[Path, ...]) -> str:
     """SHA256 over the sorted SHA256s of the exposure files' bytes: order of the argument list is irrelevant."""
     digests = sorted(hashlib.sha256(path.read_bytes()).hexdigest() for path in exclusion_files)
     return hashlib.sha256(json.dumps(digests).encode()).hexdigest()
+
+
+def verify_exposures(
+    store_dir: Path, files: dict[ExposureSource, Path], reconstructed: frozenset[ExposureSource], provenance: Path,
+) -> None:
+    """Every file declares the source it is registered under; every reconstructed source is byte-identical to the
+    file whose completeness (original export ⊆ reconstruction) scripts/reconstruct_exposure.py verified.
+
+    Catches an empty, truncated or swapped file that parses cleanly (acceptance 12).
+    """
+    accepted = CohortSource(store_dir).compatible_digests()
+    for source, path in files.items():
+        if read_exposure(path, accepted).source is not source:
+            raise UnverifiedExposureError(f"{path.name}: declares another source than {source.value}")
+
+    if not provenance.is_file():
+        raise UnverifiedExposureError(f"{provenance} absent: mandatory exposures unverified")
+    recorded = json.loads(provenance.read_text())
+    for source in sorted(reconstructed, key=lambda s: s.value):
+        digest = hashlib.sha256(files[source].read_bytes()).hexdigest()
+        if recorded.get(source.value, {}).get("sha256") != digest:
+            raise UnverifiedExposureError(f"{files[source].name}: not the file verified by the reconstruction")
 
 
 def read_exclusions(store_dir: Path, exclusion_files: tuple[Path, ...]) -> tuple[ExposureFile, ...]:
@@ -89,11 +113,24 @@ def check_schedule(manifest: CohortManifest, window_duration: timedelta) -> None
         raise ManifestError("window schedule differs from the index stays")
 
 
-def development_subjects(cohort_dir: Path) -> frozenset[int]:
-    """Subjects of the development manifest; the only real subjects patient-level runs may use after D6."""
+def development_subjects(cohort_dir: Path, store_dir: Path, lock: Path = LOCK_PATH) -> frozenset[int]:
+    """Subjects of the development manifest; the only real subjects patient-level runs may use after D6.
+
+    The manifest must be the locked one (amendments applied) and belong to a compatible store: a stale or foreign
+    file could otherwise route validation subjects into tests or measurements.
+    """
     manifest = load_manifest(cohort_dir / MANIFEST_NAMES[CohortRole.DEVELOPMENT])
     if manifest.role is not CohortRole.DEVELOPMENT:
         raise ManifestError("development manifest holds another role")
+
+    if not lock.is_file():
+        raise LockMismatchError(f"{lock} absent: development subjects come from the locked draw only")
+    item = manifest_item(CohortRole.DEVELOPMENT)
+    locked = parse_lock(lock.read_text())
+    if item not in locked.items or locked.effective(item) != manifest.digest():
+        raise LockMismatchError(f"development manifest differs from {lock}")
+
+    CohortSource(store_dir).require_compatible(manifest.store_manifest_sha256)
     return manifest.subject_ids()
 
 
