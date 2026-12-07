@@ -1,6 +1,6 @@
 # MIMIC-IV-ED coverage (D10)
 
-Generated 2026-12-04 by `scripts/measure_ed_coverage.py` on MIMIC-IV 3.1 + MIMIC-IV-ED 2.2. Aggregate counts only; counts below 10 suppressed. No patient was individually inspected.
+Generated 2026-12-07 by `scripts/measure_ed_coverage.py` on MIMIC-IV 3.1 + MIMIC-IV-ED 2.2. Aggregate counts only; counts below 10 suppressed. No patient was individually inspected.
 
 ## Compatibility audit
 
@@ -133,8 +133,8 @@ ED → ICU interval of the excluded (non-direct), h: 35.3 [4.3-125.2] (n=10,842)
 | ED departure to ICU admission, h | 0.0 [0.0-0.0] (n=17,524) | 35.1 [4.3-125.0] (n=10,854) |
 | Age, y | 66.0 [53.0-78.0] (n=17,524) | 67.0 [55.0-77.0] (n=58,747) |
 | Sex | M 9,591; F 7,933 | M 33,436; F 25,311 |
-| ICU type | Medical Intensive Care Unit (MICU) 5,222; Medical/Surgical Intensive Care Unit (MICU/SICU) 3,447; Surgical Intensive Care Unit (SICU) 2,636; Trauma SICU (TSICU) 2,408; Coronary Care Unit (CCU) 1,556; Cardiac Vascular Intensive Care Unit (CVICU) 695; Neuro Intermediate 639; Neuro Stepdown 465; Neuro Surgical Intensive Care Unit (Neuro SICU) 454; other <10 | Cardiac Vascular Intensive Care Unit (CVICU) 12,689; Medical Intensive Care Unit (MICU) 11,233; Medical/Surgical Intensive Care Unit (MICU/SICU) 9,015; Surgical Intensive Care Unit (SICU) 8,441; Coronary Care Unit (CCU) 7,032; Trauma SICU (TSICU) 6,577; Neuro Intermediate 2,225; Neuro Surgical Intensive Care Unit (Neuro SICU) 810; Neuro Stepdown 465; PACU 110; Surgery/Vascular/Intermediate 104; Intensive Care Unit (ICU) 22; other 24 |
-| Admission type | EW EMER. 13,299; OBSERVATION ADMIT 2,557; URGENT 1,396; DIRECT EMER. 192; EU OBSERVATION 66; DIRECT OBSERVATION 11; other <10 | EW EMER. 26,147; URGENT 11,078; OBSERVATION ADMIT 8,658; SURGICAL SAME DAY ADMISSION 7,497; ELECTIVE 2,704; DIRECT EMER. 2,536; EU OBSERVATION 78; DIRECT OBSERVATION 41; other <10 |
+| ICU type | Medical Intensive Care Unit (MICU) 5,222; Medical/Surgical Intensive Care Unit (MICU/SICU) 3,447; Surgical Intensive Care Unit (SICU) 2,636; Trauma SICU (TSICU) 2,408; Coronary Care Unit (CCU) 1,556; Cardiac Vascular Intensive Care Unit (CVICU) 695; Neuro Intermediate 639; Neuro Stepdown 465; other 456 | Cardiac Vascular Intensive Care Unit (CVICU) 12,689; Medical Intensive Care Unit (MICU) 11,233; Medical/Surgical Intensive Care Unit (MICU/SICU) 9,015; Surgical Intensive Care Unit (SICU) 8,441; Coronary Care Unit (CCU) 7,032; Trauma SICU (TSICU) 6,577; Neuro Intermediate 2,225; Neuro Surgical Intensive Care Unit (Neuro SICU) 810; Neuro Stepdown 465; PACU 110; Surgery/Vascular/Intermediate 104; Intensive Care Unit (ICU) 22; other 24 |
+| Admission type | EW EMER. 13,299; OBSERVATION ADMIT 2,557; URGENT 1,396; DIRECT EMER. 192; EU OBSERVATION 66; other 14 | EW EMER. 26,147; URGENT 11,078; OBSERVATION ADMIT 8,658; SURGICAL SAME DAY ADMISSION 7,497; ELECTIVE 2,704; DIRECT EMER. 2,536; EU OBSERVATION 78; other 49 |
 | Care era (D1 care_years at ICU admission) | 2014-2016 4,410; 2017-2019 4,328; 2011-2013 2,862; 2015-2017 1,245; 2012-2014 1,113; 2016-2018 1,050; 2018-2020 927; 2013-2015 863; 2019-2021 412; 2010-2012 198; 2020-2022 82; 2009-2011 34 | 2020-2022 9,190; 2008-2010 8,979; 2011-2013 8,058; 2014-2016 7,650; 2017-2019 7,612; 2009-2011 2,679; 2018-2020 2,204; 2019-2021 1,907; 2015-2017 1,876; 2012-2014 1,815; 2010-2012 1,771; 2021-2023 1,700; other 3,306 |
 | ICU length of stay, h | 44.0 [24.8-80.6] (n=17,524) | 47.2 [27.3-86.8] (n=58,747) |
 | Hospital mortality (aggregate) | 860 (4.9%) | 3,013 (5.1%) |

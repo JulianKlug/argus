@@ -61,12 +61,41 @@ def table(header: list[str], rows: list[list[str]]) -> list[str]:
 
 
 def categories(values: pd.Series) -> str:
-    """Top categories with suppressed small cells, e.g. 'MICU 4,512; SICU 2,001; other 300'."""
-    counts = values.fillna("missing").value_counts()
-    top = counts.head(TOP_CATEGORIES)
-    parts = [f"{name} {cell(count)}" for name, count in top.items() if count >= MIN_CELL]
-    rest = int(counts.sum() - top[top >= MIN_CELL].sum())
+    """Top categories, small cells merged into 'other', e.g. 'MICU 4,512; SICU 2,001; other 300'.
+
+    The smallest published categories also join 'other' until it holds 0 or at least MIN_CELL: a small 'other'
+    would follow from the total by subtraction ('M 43; other <10' of 50 reveals 7).
+    """
+    counts = values.fillna("missing").value_counts()  # descending
+    shown = counts.head(TOP_CATEGORIES)
+    shown = shown[shown >= MIN_CELL]
+    rest = int(counts.sum() - shown.sum())
+    while 0 < rest < MIN_CELL and len(shown):
+        rest += int(shown.iloc[-1])
+        shown = shown.iloc[:-1]
+
+    parts = [f"{name} {count:,}" for name, count in shown.items()]
     return "; ".join(parts + ([f"other {cell(rest)}"] if rest else []))
+
+
+def groups(counts: dict[str, int]) -> str:
+    """Bins with complementary suppression, e.g. '18-44: <10; 45-64: ≥10; 65-79: 17; 80-: 16'.
+
+    Small bins ('<10') and then the smallest published bins ('≥10') are hidden until the hidden total is 0 or at
+    least MIN_CELL, so no small count follows from the total by subtraction.
+    """
+    hidden = {label for label, count in counts.items() if 0 < count < MIN_CELL}
+    candidates = sorted((count, label) for label, count in counts.items() if label not in hidden and count > 0)
+    while 0 < sum(counts[label] for label in hidden) < MIN_CELL and candidates:
+        hidden.add(candidates.pop(0)[1])
+
+    return "; ".join(
+        f"{label}: {_hidden(count) if label in hidden else f'{count:,}'}" for label, count in counts.items()
+    )
+
+
+def _hidden(count: int) -> str:
+    return f"<{MIN_CELL}" if count < MIN_CELL else f"≥{MIN_CELL}"
 
 
 # ── eligibility ───────────────────────────────────────────────────────────
@@ -195,8 +224,8 @@ def cohort_markdown(manifest: CohortManifest, stays: pd.DataFrame, window_durati
          f"{cell(summary['patients'])} / {cell(summary['admissions'])} / {cell(summary['index_stays'])}"],
         ["ICU type", categories(index["first_careunit"])],
         ["Age, y", quantiles(index["age"])],
-        ["Age groups", "; ".join(f"{lo}-{hi if hi < 200 else ''}: {cell(int(index['age'].between(lo, hi).sum()))}"
-                                for lo, hi in AGE_GROUPS)],
+        ["Age groups", groups({f"{lo}-{hi if hi < 200 else ''}": int(index["age"].between(lo, hi).sum())
+                               for lo, hi in AGE_GROUPS})],
         ["Sex", categories(index["gender"])],
         ["Care era (D1 care_years)", categories(index["care_era"])],
         ["Admission type", categories(index["admission_type"])],
