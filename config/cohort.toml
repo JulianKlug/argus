@@ -1,0 +1,16 @@
+# D6 cohort selection and window scheduling (docs/spec_cohort.md). Locked at the D6 draw (docs/cohort_lock.md).
+
+[cohort]
+seed = 20261119
+validation_size = 50
+development_size = 50
+min_age = 18
+min_icu_hours = 6
+window_hours = 6
+index_stay = "first_eligible"
+
+[eligibility.ed]
+required = true
+require_chief_complaint = true
+require_departure_before_icu = true
+require_direct_icu_admission = true

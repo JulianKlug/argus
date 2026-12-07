@@ -6,7 +6,7 @@ ARGUS evaluates clinical decisions across sequential 6 h windows of ICU patients
 
 Understanding the initial clinical presentation is essential for assessing whether subsequent clinical decisions were appropriate. MIMIC-IV alone provides limited information on the reason for admission. D10 integrates MIMIC-IV-ED to provide structured admission context, including chief complaint, triage acuity and initial vital signs. Retrospectively coded ED diagnoses are excluded from the primary study (see `spec_ed.md`).
 
-D6 therefore selects patients admitted to the ICU through the emergency department with documented admission context.
+D6 therefore selects patients transferred directly from the emergency department to the ICU, with documented admission context. Patients reaching the ICU later in the hospital admission (e.g. ED → ward → ICU) are excluded: their chief complaint may no longer describe the reason for ICU admission.
 
 Two patient populations are required:
 
@@ -28,6 +28,8 @@ D5 provides the mandatory exclusion list of patients used during rendering measu
 
 > ED admission-context coverage measured; inclusion criteria defined; seeded draw of 50 validation and disjoint development patients with documented ED admission context; sequential windows per patient; D5 measurement subjects excluded from validation draw (exclusion file consumed, tested).
 
+D6 additionally requires: complete reconstructed development exposures (D5, D10, real-data tests) verified before the draw, and the validation manifest locked at D6.
+
 ## Design
 
 ```
@@ -37,7 +39,7 @@ MIMIC-IV + MIMIC-IV-ED store (D1, D10)
 Eligibility and ED linkage assessment
         │
         ├── Admission-context coverage report
-        ├── D5 exposure exclusions
+        ├── Historical exposures (D5, D10, tests)
         ├── Other development exposures
         │
         ▼
@@ -71,11 +73,11 @@ Cohort selection and scheduling are independent of the agent configuration, back
 | D1 | Store access, patient data visibility and snapshot assembly |
 | D2 | Decisions belonging to a given window |
 | D5 | Rendering and token budgets |
-| D6 | Patient eligibility, cohort separation, sampling and scheduling |
+| D6 | Patient eligibility, cohort separation, sampling, scheduling; locks the cohort |
 | D10 | ED integration, admission context and ED visibility rules |
 | A1 | Execution of scheduled windows, case state and run logs |
 | A7 | Development-window subsampling and experimental conditions |
-| V1 | Freeze cohort, system and analysis protocol |
+| V1 | Freeze system and analysis protocol; record the locked cohort digest |
 | V2 | Execute the complete validation schedule |
 | V3–V4 | Flagged and unflagged-window review |
 | R1 | Statistical analysis accounting for patient-level clustering |
@@ -99,7 +101,8 @@ The sampling unit is a patient. The evaluation unit is a decision window. Each s
 | Encounter ambiguity | No overlapping ICU stays or hospital admissions intersecting the index stay |
 | Demographics | Required D1 demographic and care-year anchors available |
 | ED linkage | ED encounter linked to the same patient and hospital admission |
-| ED chronology | ED arrival and departure precede or coincide with ICU admission |
+| ED chronology | ED arrival before departure (departure at ICU admission follows from the direct-admission criterion) |
+| Direct ICU admission | ICU `intime` equals the departure time of the selected ED encounter |
 | Admission context | Non-empty, usable ED chief complaint available before or at ICU admission |
 | Prior development exposure | Excluded from validation |
 
@@ -118,11 +121,35 @@ The ED encounter must:
 1. Belong to the same `subject_id` and `hadm_id` as the index ICU stay.
 2. Have valid ED admission and departure timestamps, arrival before departure.
 3. End before or at the ICU admission time.
+
+Where multiple ED encounters satisfy criteria 1–3, select the encounter with the latest departure time before or at ICU admission. Resolve ties by ascending ED stay identifier. This rule is shared with D10 (`spec_ed.md`); D6 calls it and does not reimplement it.
+
+The selected encounter must then:
+
 4. Have an associated triage record containing a usable chief complaint.
+5. Depart exactly at ICU admission (direct transfer).
+
+Selection precedes criteria 4–5. If the selected encounter fails them, the stay is ineligible; D6 never falls back to another encounter with better documentation or timing.
 
 Link ED records through the ED stay identifier. ED and ICU stay identifiers belong to separate namespaces and must not be used interchangeably.
 
-Where multiple ED encounters satisfy the criteria, select the encounter with the latest departure time before or at ICU admission. Resolve ties by ascending ED stay identifier. This rule is shared with D10 (`spec_ed.md`); D6 calls it and does not reimplement it.
+### Direct ICU admission
+
+The study population is ICU patients transferred directly from the ED. Equality of ED departure and ICU `intime` is the definition; it introduces no new threshold and matches `ED_ICU_OVERLAP_TOLERANCE` = 0.
+
+Measured on the first eligible stay per patient, before exposure exclusions (2026-12-04, aggregate counts):
+
+| ED departure → ICU admission | Patients |
+|---|---:|
+| = 0 (direct) | 14,161 (67.9%) |
+| ≤ 1 h | 14,751 (70.8%) |
+| ≤ 6 h | 16,622 (79.7%) |
+| ≤ 24 h | 17,939 (86.0%) |
+| All ED-eligible | 20,848 |
+
+All 14,161 direct patients have an ICU unit as first post-ED location in `hosp/transfers`. Small non-zero gaps are not admitted: any cutoff above zero is arbitrary and adds < 5% of patients.
+
+Patients excluded by this criterion include ward deteriorations, a clinically relevant safety population, outside the scope of the primary study.
 
 Shared implementation: `argus.data.encounters.select_admission_ed` (linkage, `ED_ICU_OVERLAP_TOLERANCE` = 0, fixed 2026-12-03) and `is_usable_chief_complaint` (placeholders `___`, `unknown`, `unk`, `n/a`, `?`; values made only of `-` or `.`). Coverage and the audit behind both values: `docs/ed_coverage.md`. Exposure files of D5 and D10 share one format, read by `argus.exposure.read_exposure`.
 
@@ -193,6 +220,8 @@ Report at both ICU-stay and unique-patient level:
 | ED linkage coverage | Share of the base population with a matching ED encounter |
 | Temporal coverage | Share with an ED encounter preceding ICU admission |
 | Chief complaint coverage | Share with usable chief complaint |
+| Direct admission | Share whose selected ED encounter departs at ICU admission; ED → ICU interval distribution of the excluded |
+| Minimum duration | Patients excluded solely by `min_icu_hours` |
 | Final eligibility | Patients satisfying all inclusion criteria |
 | ED diagnosis coverage | Share of eligible patients with ED diagnoses (A7 exploratory conditions only) |
 | Triage coverage | Availability of acuity and initial vital signs |
@@ -203,10 +232,12 @@ Compare the eligible population with patients excluded by the ED restriction acr
 - Age and sex.
 - ICU type and hospital admission type.
 - ICU length of stay.
-- Care era.
+- Care era, as D1 `care_years` of ICU admission, not `anchor_year_group` alone.
 - Hospital mortality, as an aggregate descriptive outcome only.
 
 This assessment characterises selection bias and the resulting study population. No individual clinical outcomes are inspected to decide which patients to include.
+
+`scripts/measure_ed_coverage.py` and D6 call the same eligibility implementation (`argus.cohort.eligibility`). The coverage report and the sampling frame cannot diverge.
 
 The final inclusion criteria are confirmed before the validation draw. The coverage assessment must demonstrate a sufficiently large sampling frame for both cohorts after development-exposure exclusions.
 
@@ -234,9 +265,25 @@ index_stay = "first_eligible"
 required = true
 require_chief_complaint = true
 require_departure_before_icu = true
+require_direct_icu_admission = true
 ```
 
 The development cohort size is a configurable initial allocation. The validation cohort size is fixed by the study design.
+
+### Sample size
+
+50 validation patients are a feasibility choice, not a power calculation. Bounds: clinician adjudication workload (V3–V4), GPU budget per arm (`docs/backends/gpu_budget.md`), and the eligible frame after exclusions.
+
+PPV precision depends on adjudicated flags, not patients. Illustration, PPV 50%, independent flags, 95% Wilson interval:
+
+| Flags | Interval |
+|---:|---|
+| 25 | 31.8–68.2% |
+| 50 | 36.6–63.4% |
+| 100 | 40.4–59.6% |
+| 200 | 43.1–56.9% |
+
+Flags of one patient are correlated; R1 widens intervals by patient clustering. Conclusions are stated with matching modesty (L10).
 
 For the primary study, the ED eligibility requirements cannot be disabled without an explicitly documented protocol revision.
 
@@ -252,11 +299,28 @@ Changing the seed or eligibility criteria after inspecting validation results is
 6. Load and validate the development-exposure exclusion files.
 7. Remove previously exposed subjects from the validation sampling frame.
 8. Draw 50 unique validation subjects without replacement using the configured seed.
-9. Draw the configured number of development subjects from the remaining eligible population using an independent deterministic random stream.
+9. Shuffle the remaining eligible population once with an independent deterministic random stream; the development cohort is its first `development_size` subjects.
 10. Generate the complete window schedule for both cohorts.
 11. Write the cohort manifests and aggregate selection report.
 
 Sampling is uniform at subject level, not stay or window level.
+
+Validation membership depends only on seed, eligible frame and exclusions. Changing `development_size` never changes it.
+
+The development cohort is a prefix of a fixed permutation. Increasing `development_size` from 50 to 80 keeps the first 50 and appends 30; earlier development work stays within the cohort.
+
+### Workload check before the draw
+
+The schedule has no window cap, so the workload is checked on the eligible frame before sampling, not after. Measured 2026-12-04 on direct-admission eligible patients (aggregate, before exposure exclusions):
+
+| Measure | Value |
+|---|---:|
+| Windows per patient, median / p75 / p95 / p99 / max | 8 / 14 / 43 / 84 / 214 |
+| Windows per patient, mean | 13.2 |
+| Total windows, 50 random patients, p50 / p95 / p99 | 648 / 862 / 969 |
+| Largest patient's share of windows, p50 / p95 | 12% / 20% |
+
+Before the draw, confirm the GPU budget (`docs/backends/gpu_budget.md`) covers the p99 total for every V2 arm. Capping windows or redrawing after the draw is cohort manipulation and prohibited.
 
 The random number generator, sampling algorithm, seed and Python version are recorded. Identical inputs and software versions must produce identical selections, independently of store row order.
 
@@ -272,36 +336,56 @@ The distributions of these characteristics are reported after sampling. Imbalanc
 
 ## Validation-cohort hygiene
 
-### D5 measurement subjects
+### Historical exposures (D5, D10, real-data tests)
 
-D5 writes its measurement subjects to a local JSON file outside the repository:
+All exposure files share one format, read by `argus.exposure.read_exposure`:
 
 ```json
-{
-  "seed": 20261116,
-  "config_digest": "<digest>",
-  "subject_ids": [1, 2, 3]
-}
+{"source": "D5", "seed": 20261116, "config_digest": "<digest>",
+ "store_manifest_sha256": "<digest>", "subject_ids": [1, 2, 3]}
 ```
 
 The identifiers above are synthetic.
 
-D6 consumes this format directly. The exclusion file is mandatory for the initial validation draw.
+The exported lists are incomplete. `scripts/measure_rendering.py` calls `get_window` on every heavy-pool candidate (2,000) to rank record volume, but exports only the random pool and the 50 selected heavy windows. Affected:
 
-The D5 report currently documents 347 excluded subjects. However, the measurement script also builds decision windows for the heavy-window candidate pool when calculating visible record counts. Its current exclusion export includes the random candidate pool and selected heavy windows, but not all heavy-window candidates.
+| Run | Reported | Missing |
+|---|---:|---|
+| D5 rendering (all stays) | 347 | heavy-pool candidates |
+| D10 rendering (`--ed-linked-only`) | 346 | heavy-pool candidates |
+| Real-data tests (`test_engine_real`, `test_window_real`, `test_rendering_real`) | none | all seeded samples; failing assertions print `subject_id` |
 
 Before the D6 draw:
 
-- Amend `scripts/measure_rendering.py` to export the union of all random and heavy candidate subject IDs.
-- Reconstruct the original candidate pools using the historical seed, sampling parameters, stay ordering, code revision and matching store manifest.
-- Preserve the original exclusion list and include the reconstructed candidate subjects.
-- Record the store manifest digest and exclusion provenance.
+1. Reconstruct every candidate pool from its historical seed, sampling parameters and stay ordering, at the code revision of the original run (the D10 pool depends on `select_admission_ed` as it was then). No `get_window` call, no clinical record read.
+2. Verify the cohort-defining source checksums (`icu/icustays` and, for D10, `ed/edstays`) match the historical store manifest; otherwise reconstruction fails.
+3. Write one exposure file per run, union of the original list and the reconstruction. Sources `D5`, `D10`, `TESTS`.
+4. Record provenance: code revision, seed, sampling parameters, store manifest digest.
+5. Verify completeness: every original exported subject is in the reconstruction (the reconstruction must reproduce the export as a subset).
 
-Reconstruction requires no LLM inference or reinspection of clinical records.
+Amend `scripts/measure_rendering.py` to export every random and heavy candidate, and to write the exposure file **before** processing starts, so an interrupted run leaves a complete record.
 
-D6 refuses to generate the validation cohort if the mandatory exclusion file is absent, malformed or cannot be reconciled with the source dataset.
+Pre-D6 real-data test samples are reconstructed once (source `TESTS`).
 
-The addition of ED tables to the store does not invalidate historical D5 exclusions if the original cohort-defining source tables remain unchanged.
+### Real-data runs after D6
+
+`test_engine_real`, `test_window_real`, `test_rendering_real` and `measure_rendering.py` sample stays from the whole store. After D6 they sample only development-cohort subjects (or explicitly registered development-only subjects), read from the development manifest. Without a manifest they fail rather than fall back to the whole store.
+
+### Manual-inspection attestation
+
+Before the draw, the people with store access state in the cohort report either that no patient was manually inspected outside the registered exposures, or the registered exposure file holding those subjects. No draw without this statement.
+
+### Exposure-file validation
+
+`read_exposure` rejects rather than coerces:
+
+- Subject IDs that are not JSON integers (`true`, `1.9`, `"12"`), non-positive or duplicated.
+- Unknown `source`, malformed SHA256 digests, unknown or missing keys.
+- A `store_manifest_sha256` that is neither the current store digest nor a recorded compatible predecessor. Implemented: the pre-ED predecessor is derived, not listed: the current `manifest.json` without `ed/*` entries, serialised as `build_store.py` writes it, reproduces the D5 digest `bef00cf…` (`argus.cohort.source.CohortSource.compatible_digests`). Reconstruction provenance (revisions, seeds, parameters, counts; no identifiers) is written to `exclusions/provenance.json`.
+
+D6 refuses to generate the validation cohort if a mandatory exposure file (D5, D10, TESTS) is absent, malformed or fails completeness verification.
+
+The addition of ED tables to the store does not invalidate historical exclusions if the cohort-defining source tables remain unchanged.
 
 ### D10 development exposure
 
@@ -327,7 +411,7 @@ Maintain a local registry of subjects whose patient-specific data are inspected 
 
 Previously exposed subjects may be used for development but never for validation.
 
-Routine automated D1/D2 infrastructure verification is distinguished from patient-specific inspection and optimisation. If patient records are inspected or used to tune the system, those subjects enter the exposure registry.
+Any automated run that reads patient-level windows of real subjects (tests, measurements) exports its subjects. Only aggregate-only queries over whole tables are exempt. If patient records are inspected or used to tune the system, those subjects enter the exposure registry.
 
 After D6, all patient-dependent development and tuning must use the development cohort or explicitly registered development-only subjects.
 
@@ -345,7 +429,31 @@ Before V1:
 
 A1 requires an explicit cohort role when starting a run. Development operations reject validation subjects.
 
-The validation manifest is frozen at V1 together with the code, models, prompts and evaluation protocol.
+The cohort is locked at D6: seed, eligibility criteria, exclusion digests, manifest digest and window schedule.
+
+`docs/cohort_lock.md` (committed; digests only, no identifiers):
+
+```
+| Item | SHA256 |
+| config/cohort.toml | <digest> |
+| store manifest | <digest> |
+| exposure files (D5, D10, TESTS, development) | <digest each> |
+| development manifest | <digest> |
+| validation manifest | <digest> |
+
+## Amendments
+| Date | Reason | Item | Old digest | New digest |
+```
+
+`build_cohort.py` refuses to write a validation manifest whose inputs or output differ from the lock unless a matching amendment row exists.
+
+V1 freezes the system (code, models, prompts, agent configuration, collaboration policy, statistical protocol) and records the locked cohort digest. It does not reopen the cohort.
+
+Any change to a locked cohort requires an amendment row, not a configuration change.
+
+### Contamination discovered after the lock
+
+If a validation subject is later found exposed (accidental inspection, missed exposure source), the subject stays in the cohort. Record a protocol deviation (date, subject count, nature of exposure; identifiers in the restricted directory only). R1 reports results with and without deviating subjects. Replacement is prohibited: it invites selective swaps.
 
 ## Window scheduling
 
@@ -540,6 +648,8 @@ No additions to `argus.data.__all__` are required by D6.
 <restricted directory>/
     exclusions/
         d5_subjects.json
+        d10_subjects.json
+        test_subjects.json
         development_exposure.json
     eligibility_report.json
     development.json
@@ -551,8 +661,9 @@ Cohort manifests contain patient identifiers, ED encounter identifiers and encou
 
 Requirements:
 
-- Output directory outside the repository.
-- File permissions restricted to the authorised user.
+- Output directory outside the repository, mode `0700`.
+- File permissions restricted to the authorised user (`0600`).
+- Atomic writes (temporary file, then rename); no partial manifest on interruption.
 - No subject IDs, encounter IDs or individual timestamps in console output.
 - No chief complaint text stored in cohort manifests.
 - No cohort records sent to external services.
@@ -601,8 +712,7 @@ Measures eligibility and ED admission-context coverage without drawing patients.
 ARGUS_STORE_DIR=/path/to/store \
 uv run python scripts/build_cohort.py \
     --config config/cohort.toml \
-    --d5-exclusions /restricted/d5_subjects.json \
-    --development-exclusions /restricted/development_exposure.json \
+    --exclusions /restricted/exclusions/ \
     --out /restricted/cohort
 ```
 
@@ -621,7 +731,8 @@ The aggregate report documents study coverage, population characteristics and co
 | Measure | Reporting |
 |---|---|
 | Source population | Unique ICU patients and ICU stays |
-| Eligibility | Number excluded per criterion |
+| Eligibility | Number excluded per criterion; number excluded solely by minimum ICU duration |
+| Direct admission | Patients excluded by the direct-transfer criterion |
 | ED linkage | Coverage among otherwise eligible ICU patients |
 | Admission context | Chief complaint coverage |
 | Additional ED information | Availability of acuity, vitals and medication records; ED diagnoses reported separately for A7 |
@@ -630,10 +741,12 @@ The aggregate report documents study coverage, population characteristics and co
 | ICU type | Distribution by `first_careunit` |
 | Age | Median, IQR and age groups |
 | Sex | Aggregate distribution |
-| Care era | Distribution of D1 `care_years` ranges |
+| Care era | Distribution of D1 `care_years` at ICU admission |
 | Admission type | Aggregate distribution |
 | ED duration | Median and IQR |
-| ED to ICU interval | Median and IQR |
+| ED to ICU interval | Median and IQR among patients excluded by the direct-admission criterion |
+| Manual inspection | Attestation statement |
+| Protocol deviations | Count of post-lock contaminated validation subjects |
 | ICU duration | Median, IQR, minimum and maximum |
 | Window count | Total and distribution per patient |
 | Partial windows | Number and proportion |
@@ -683,7 +796,7 @@ The last two conditions are separate arms, explicitly non-leak-free, and may not
 
 ### V1–V2 — Frozen retrospective validation
 
-V1 records the validation manifest digest, ED eligibility criteria and target study population as part of the frozen study protocol.
+V1 records the D6-locked validation manifest digest, ED eligibility criteria and target study population as part of the frozen study protocol.
 
 V2 processes every scheduled validation window using the frozen primary system.
 
@@ -713,7 +826,7 @@ Window identifiers support:
 
 Because patients contribute different numbers of windows, report both patient-level and window-level cohort characteristics.
 
-Interpret results within the defined population of adult ICU patients with documented ED admission context, not the entire MIMIC-IV ICU population.
+Interpret results within the defined population of adult ICU patients transferred directly from the ED with documented admission context, not the entire MIMIC-IV ICU population.
 
 ## Acceptance Criteria
 
@@ -728,7 +841,7 @@ Interpret results within the defined population of adult ICU patients with docum
 9. Missing ED tables prevent cohort generation.
 10. The ED coverage assessment reports population attrition and differences between included and excluded patients.
 11. No validation subject appears in any development-exposure exclusion file, including reconstructed D5 candidate pools and D10 development subjects.
-12. Missing, malformed or unverified mandatory D5 exclusions cause explicit failure.
+12. Missing, malformed or unverified mandatory exposure files (D5, D10, TESTS) cause explicit failure.
 13. Each subject contributes exactly one index stay, selected by the specified deterministic ordering.
 14. Identical inputs and software versions produce identical cohort selections and manifest digests.
 15. Changing input row order does not change the selected patients, ED linkage or generated schedule.
@@ -747,6 +860,18 @@ Interpret results within the defined population of adult ICU patients with docum
 28. Patient identifiers, individual timestamps and chief complaint text are absent from public aggregate reports.
 29. Compatible store extensions preserve the original cohort and schedule.
 30. The report contains total windows, observation hours, ED coverage, patient characteristics and estimated computational workload.
+31. Every selected ICU stay has `intime` equal to its selected ED encounter's departure; a non-zero gap excludes the stay.
+32. When the D1-selected ED encounter lacks a usable chief complaint or is not direct, the stay is excluded even if another encounter would qualify.
+33. Changing `development_size` does not change validation membership.
+34. Reconstructed D5, D10 and test candidate pools contain every originally exported subject; validation excludes all of them.
+35. `read_exposure` rejects booleans, floats, strings, non-positive and duplicate subject IDs, malformed digests and incompatible store manifests.
+36. An interrupted `measure_rendering.py` run leaves an exposure file listing every candidate.
+37. `measure_ed_coverage.py` and D6 produce the same eligible population from the same store.
+38. The locked validation digest is committed in `docs/cohort_lock.md`; regenerating with a changed input or output fails without a matching amendment row.
+39. Increasing `development_size` keeps every previously selected development subject.
+40. After D6, real-data tests and `measure_rendering.py` sample only development subjects and fail without a development manifest.
+41. The draw fails without the manual-inspection attestation.
+42. The workload check reports p99 total windows for 50 patients before sampling.
 
 ## Tests
 
@@ -774,13 +899,18 @@ Synthetic fixtures and configuration may enter Git. Real patient manifests may n
 | `config/cohort.toml` | New: sampling, ED eligibility and scheduling configuration |
 | `src/argus/cohort/__init__.py` | New: public interface |
 | `src/argus/cohort/config.py` | New: configuration validation |
-| `src/argus/cohort/eligibility.py` | New: population, ED linkage and index-stay selection |
+| `src/argus/cohort/eligibility.py` | New: population, ED linkage, direct admission, index-stay selection; moved from `measure_ed_coverage.py` |
+| `scripts/measure_ed_coverage.py` | Amend: call `argus.cohort.eligibility`; report direct admission, minimum-duration attrition, `care_years` |
+| `src/argus/exposure.py` | Amend: strict schema, `TESTS` source, provenance check |
+| `scripts/reconstruct_exposure.py` | New: rebuild historical D5, D10 and test candidate pools |
+| `tests/**/test_*_real.py` | Amend: sample only development subjects after D6 |
+| `docs/cohort_lock.md` | New: committed cohort digests and amendment log |
 | `src/argus/cohort/sampling.py` | New: seeded sampling and exclusions |
 | `src/argus/cohort/schedule.py` | New: sequential window generation |
 | `src/argus/cohort/manifest.py` | New: types, serialisation and provenance |
 | `src/argus/cohort/errors.py` | New: explicit cohort errors |
 | `scripts/build_cohort.py` | New: CLI entry point |
-| `scripts/measure_rendering.py` | Amend: complete exposure export |
+| `scripts/measure_rendering.py` | Amend: export every candidate, before processing; development subjects only after D6 |
 | `tests/cohort/` | New: unit and integration tests |
 | `docs/spec_cohort.md` | This specification |
 | `docs/spec_ed.md` | Cross-reference: ED eligibility and exposure registry |
@@ -805,6 +935,8 @@ Synthetic fixtures and configuration may enter Git. Real patient manifests may n
 
 - **Admission-context limitations:** ED chief complaints, triage and initial vital signs provide structured context but do not constitute a complete admission letter. Clinical reasoning, examination findings and differential diagnoses may remain unavailable.
 - **ED selection bias:** Restricting eligibility to patients with documented ED encounters excludes direct ICU admissions, many planned postoperative cases and some interhospital transfers.
+- **Direct-transfer bias:** Requiring ED departure at ICU admission excludes ward deteriorations and delayed ICU admissions (about one third of ED-eligible patients). Exact timestamp equality depends on administrative recording; some clinically direct transfers with a recorded gap are lost.
+- **Temporal selection bias:** MIMIC-IV-ED covers fewer care years than MIMIC-IV ICU; no ED-eligible stay falls in anchor group 2020–2022. Practice and guidelines evolve; results reflect the represented era. Reported with D1 `care_years`.
 - **Documentation bias:** Requiring a usable chief complaint preferentially selects patients with better documented initial presentations.
 - **Temporal mismatch:** Administrative discrepancies between ED departure and ICU admission timestamps may exclude clinically valid cases.
 - **Diagnostic anchoring:** chief complaints may be provisional or misleading. In A7 conditions exposing retrospectively coded ED diagnoses, agents must not treat them as confirmed or as known at admission.
@@ -812,7 +944,8 @@ Synthetic fixtures and configuration may enter Git. Real patient manifests may n
 - **Minimum duration bias:** The 6 h eligibility threshold excludes short stays, including some early deaths and rapid transfers.
 - **Index-stay bias:** Selecting the first eligible stay excludes subsequent ICU episodes that may contain different safety threats.
 - **Unequal contribution:** Patients with long ICU stays contribute more windows and may dominate alert-level outcomes. R1 accounts for patient clustering.
-- **Exposure exclusion:** Prior D5 sampling disproportionately selected high-volume cases. Excluding these subjects may slightly change the validation sampling frame.
+- **Exposure exclusion:** Reconstructed candidate pools are uniform over stays, so patients with more ICU stays are slightly more likely to be excluded from validation.
+- **Post-lock contamination:** Exposed validation subjects are kept and reported as deviations; results are shown with and without them.
 - **Endpoint inference:** Partial terminal windows may indirectly suggest that observation is ending.
 - **Late documentation:** Decisions becoming visible after ICU discharge are not evaluated, even if taken during the ICU stay.
 - **Computational workload:** Long stays can substantially increase GPU requirements. A7 may subsample development windows, but the primary validation schedule must remain complete.

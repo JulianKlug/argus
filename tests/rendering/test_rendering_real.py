@@ -1,6 +1,8 @@
 """Renderer on real MIMIC-IV windows with stand-in counters: structure, budget, determinism on real text.
 
-Run: ARGUS_STORE_DIR=/mnt/data1/klug/argus/mimiciv_3.1 uv run pytest -m real_data tests/rendering
+Run: ARGUS_STORE_DIR=/mnt/data1/klug/argus/mimiciv_3.1 ARGUS_COHORT_DIR=<restricted>/cohort \
+     uv run pytest -m real_data tests/rendering
+Samples development-cohort subjects only (D6); fails without the development manifest.
 Assertions compare booleans and counts only: pytest introspection of a failed assert must never print text.
 """
 
@@ -13,12 +15,14 @@ import duckdb
 import pandas as pd
 import pytest
 
+from argus.cohort import development_subjects
 from argus.data import AmbiguousEncounterError, NotInIcuStayError, SnapshotEngine
 from argus.rendering import Renderer, RenderingBudgetError, Section
 from argus.rendering.types import OPTIONAL_SECTIONS
 from window_factory import COUNTERS, config
 
 STORE_ENV = "ARGUS_STORE_DIR"
+COHORT_ENV = "ARGUS_COHORT_DIR"
 SEED = 20261117
 WINDOWS = 20
 HEADINGS = 8
@@ -32,10 +36,16 @@ pytestmark = [
 @pytest.fixture(scope="module")
 def windows():
     store = Path(os.environ[STORE_ENV])
+    cohort = os.environ.get(COHORT_ENV)
+    if not cohort:
+        pytest.fail(f"{COHORT_ENV} unset: real-data tests sample development subjects only (D6)")
+
     engine = SnapshotEngine(store)
     stays = duckdb.sql(
         f"SELECT subject_id, intime, outtime FROM '{store}/icu/icustays.parquet' WHERE outtime > intime ORDER BY stay_id"
     ).fetchall()
+    subjects = development_subjects(Path(cohort), store)
+    stays = [stay for stay in stays if stay[0] in subjects]
     rng = random.Random(SEED)
 
     result = []

@@ -66,6 +66,10 @@ table above is per 1,000 windows. Example: 50 validation patients × 20 windows 
 17 GPU-h (single LLM) to 64 GPU-h (collaborative, mixed models). Swaps add 14–27 s per window for
 mixed assignments. Batching windows by model (harness, A1) removes most of that.
 
+D6 workload before the draw (2026-12-04, `docs/cohort_report.md`): 50 random eligible patients give
+644 / 855 / 970 windows (p50 / p95 / p99). At the p99 total, slowest model column: 16 GPU-h (single LLM),
+37 (independent), 37 (sequential), 63 (collaborative) per V2 arm. Exact validation totals follow the draw.
+
 ## Re-run
 
 After any Ollama upgrade, model change or GPU change: `scripts/measure_backends.py gpu`, then update this file and `context_tokens`.

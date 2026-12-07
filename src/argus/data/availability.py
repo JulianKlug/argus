@@ -62,6 +62,16 @@ class Encounter:
     ed_stay_id: int | None  # qualifying ED encounter of the current admission (spec_ed.md)
 
 
+def care_years(anchor_year_group: str, anchor_year: int, year: int) -> tuple[int, int]:
+    """Real calendar years of shifted `year`: anchor_year_group moved by (year - anchor_year).
+
+    e.g. group "2014 - 2016", anchor_year 2178, year 2180 -> (2016, 2018). Shared with D6 cohort reporting.
+    """
+    shift = year - anchor_year
+    first, last = (int(y) for y in anchor_year_group.split(_YEAR_GROUP_SEPARATOR))
+    return first + shift, last + shift
+
+
 def _latest(clinical: pd.Series, stored: pd.Series) -> pd.Series:
     """D1: max(ct, st); st null -> ct."""
     stored = stored.fillna(clinical)
@@ -163,9 +173,7 @@ class Timeline:
 
         e.g. group "2014 - 2016", anchor_year 2178, at 2180 -> (2016, 2018). Picks the guidelines in force.
         """
-        shift = self._at.year - int(patient["anchor_year"])
-        first, last = (int(year) for year in patient["anchor_year_group"].split(_YEAR_GROUP_SEPARATOR))
-        return first + shift, last + shift
+        return care_years(patient["anchor_year_group"], int(patient["anchor_year"]), self._at.year)
 
     def current_encounter(self) -> Encounter:
         """D7 ICU check, then D2 admission containing `at`."""
