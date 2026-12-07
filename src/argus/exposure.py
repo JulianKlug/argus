@@ -44,14 +44,20 @@ class ExposureFile:
     subject_ids: tuple[int, ...]
 
     def write(self, path: Path) -> None:
-        """Atomic: an interrupted producer leaves the previous file or none, never a truncated list."""
+        """Atomic and never replacing: an interrupted producer leaves no file or a complete one, and an existing
+        file (a historical registry the cohort lock pins) raises instead of being overwritten."""
         path.parent.mkdir(parents=True, exist_ok=True)
         record = asdict(self) | {"source": self.source.value, "subject_ids": sorted(set(self.subject_ids))}
         fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-        with os.fdopen(fd, "w") as handle:
-            handle.write(json.dumps(record))
-        os.chmod(temporary, OWNER_ONLY)
-        os.replace(temporary, path)
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(json.dumps(record))
+            os.chmod(temporary, OWNER_ONLY)
+            os.link(temporary, path)  # fails if `path` exists, unlike os.replace
+        except FileExistsError:
+            raise ExposureError(f"{path}: exists; exposure files are never replaced") from None
+        finally:
+            os.unlink(temporary)
 
 
 def read_exposure(path: Path, accepted_manifests: frozenset[str]) -> ExposureFile:

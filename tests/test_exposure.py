@@ -69,3 +69,16 @@ def test_malformed_values_rejected(tmp_path, changes):
 
     with pytest.raises(ExposureError):
         read_exposure(path, ACCEPTED)
+
+
+def test_existing_file_never_replaced(tmp_path):
+    """protects=historical exposure registry (review P2): a second producer writing the same path fails and the
+    first file survives; fails_when=a rerun silently replaces a locked exposure file; no_claim=—."""
+    path = tmp_path / "exposure.json"
+    ExposureFile(ExposureSource.D5, 1, None, MANIFEST_SHA, (1, 2)).write(path)
+    before = path.read_bytes()
+
+    with pytest.raises(ExposureError):
+        ExposureFile(ExposureSource.D5, 2, None, MANIFEST_SHA, (3,)).write(path)
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]
